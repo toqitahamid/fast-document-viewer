@@ -128,3 +128,24 @@ test('namedActionPage stays inside the document', () => {
   assert.equal(v.namedActionPage('LastPage', 0, 3), 2);
   assert.equal(v.namedActionPage('Print', 0, 3), null);
 });
+
+test('shouldEditClick: only a plain, still, single left click on an editable Markdown block', () => {
+  const base = { editable: true, mode: 'md', editing: false, button: 0, detail: 1, mods: false, moved: 0, inControl: false, hasBlock: true };
+  assert.equal(v.shouldEditClick(base), true);
+  assert.equal(v.shouldEditClick({ ...base, moved: 4 }), true, 'a tiny wobble is still a click');
+  const no = {
+    'not editable (LaTeX preview, empty panel)': { editable: false },
+    'PDF mode': { mode: 'pdf' },
+    'an editor is already open': { editing: true },
+    'right or middle button': { button: 2 },
+    'double click (word selection)': { detail: 2 },
+    'triple click': { detail: 3 },
+    'keyboard-activated click': { detail: 0 },
+    'modifier held': { mods: true },
+    'mouse moved (drag selection)': { moved: 12 },
+    'link, checkbox or other control': { inControl: true },
+    'outside any block (raw HTML)': { hasBlock: false },
+  };
+  for (const [why, over] of Object.entries(no)) assert.equal(v.shouldEditClick({ ...base, ...over }), false, why);
+  assert.equal(v.shouldEditClick(null), false);
+});

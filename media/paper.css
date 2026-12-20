@@ -76,6 +76,12 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) #content { border: 1p
 #pdffind button { font: 12px sans-serif; background: #555; color: #fff; border: 0; border-radius: 3px; padding: 2px 7px; cursor: pointer; }
 #pdffind button:hover { background: #767676; }
 #pdffind-count { min-width: 64px; text-align: center; white-space: nowrap; }
+/* Inline Markdown block editor (main.js): a hovered block shows a bar; a clicked block becomes a textarea. */
+#content.fdv-editable [data-line-start]:hover:not(:has([data-line-start]:hover)) { cursor: text; box-shadow: -6px 0 0 -3px var(--paper-border); }
+#content .fdv-block-edit { list-style: none; margin: 0 0 1em; }
+#content .fdv-block-edit textarea { display: block; width: 100%; box-sizing: border-box; min-height: 2.2em; resize: none; overflow: hidden; margin: 0; font: 0.9em/1.45 var(--paper-mono); color: var(--paper-fg); background: var(--paper-code-bg); border: 1px solid var(--paper-link); border-radius: 3px; padding: 6px 8px; tab-size: 4; }
+#content .fdv-block-edit textarea:focus { outline: 2px solid var(--paper-link); outline-offset: 1px; }
+#content .fdv-block-edit.fdv-saving textarea { opacity: 0.7; border-style: dashed; }
 /* LaTeX preview (src/tex.js) */
 #content .tex-title { text-align: center; margin: 0 0 1.6em; }
 #content .tex-title h1 { text-align: center; margin: 0.4em 0 0.6em; font-size: 1.7em; }
@@ -190,6 +196,7 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) #content { border: 1p
   }
   html, body, html.pdf-mode, html.pdf-mode body { background: #fff !important; color: #000; }
   #edit-btn, #pdfbar, #pdffind, #paper-banner { display: none !important; }
+  #content.fdv-editable [data-line-start]:hover { box-shadow: none !important; }
   #pdf .textLayer .fdv-hl { background: none !important; outline: 0 !important; }
   #content { max-width: none; padding: 0; border: 0 !important; }
   #content a { text-decoration: underline; }

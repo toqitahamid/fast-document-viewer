@@ -4,11 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.10.0]
+
 ### Added
 
 - Links inside PDFs are clickable. Internal links scroll to the target page. Web and mail links open outside the editor, and other schemes are ignored.
 - Find in PDFs: Ctrl/Cmd+F or the **Find** button searches every page, not only the rendered ones. It shows the match count (`3 / 27`), highlights matches, and steps with Enter and Shift+Enter. Words hyphenated across lines are found. See [docs/pdf.md](docs/pdf.md).
 - The Markdown custom editor now has the find widget (Ctrl/Cmd+F).
+- Edit Markdown in the viewer: click a block (paragraph, heading, list item, table, code or math block) to edit its source in a small text box. Esc, clicking away or Ctrl/Cmd+S writes it back and saves the file. An edit is never applied if the file changed meanwhile. The **Edit as text** button is gone for Markdown; it stays for LaTeX and HTML, and **Edit as Text** stays in the Command Palette. See [docs/markdown-editing.md](docs/markdown-editing.md).
 
 ### Fixed
 

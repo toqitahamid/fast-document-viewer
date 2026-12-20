@@ -3,6 +3,7 @@ const MarkdownIt = require('markdown-it');
 const katexPlugin = require('@vscode/markdown-it-katex').default;
 const taskLists = require('markdown-it-task-lists');
 const hljs = require('highlight.js/lib/core');
+const { trimBlankTail } = require('./blockedit');
 
 const langs = {
   python: 'python', py: 'python', bash: 'bash', sh: 'bash', shell: 'bash',
@@ -26,8 +27,10 @@ const headingId = (slug) => ID_PREFIX + slug;
 const LOCAL_SRC = /^(https?:|data:|vscode-|#|\/\/)/i;
 
 /**
- * createRenderer({ resolveImage }) -> render(text)
+ * createRenderer({ resolveImage, sourceLines }) -> render(text)
  * resolveImage(src) returns a rewritten URL string, or null to keep src.
+ * sourceLines: mark top-level blocks and list items with data-line-start/data-line-end, the 0-based
+ * source lines [start, end) without trailing blank lines (used by the inline block editor in main.js).
  */
 function createRenderer(opts) {
   const resolveImage = (opts && opts.resolveImage) || (() => null);
@@ -87,7 +90,36 @@ function createRenderer(opts) {
       return out ? pre + '"' + md.utils.escapeHtml(out) + '"' : whole;
     }));
   }
+  if (opts && opts.sourceLines) addSourceLines(md);
   return (text) => md.render(text);
+}
+
+// Fence and math blocks are rendered by rules that drop token attributes; they get theirs in the wrappers below.
+const OWN_RENDER = new Set(['fence', 'math_block']);
+
+function addSourceLines(md) {
+  md.core.ruler.push('paper_source_lines', (state) => {
+    const lines = state.src.split('\n'); // markdown-it has already turned \r\n and \r into \n
+    state.env.paperLines = lines;
+    for (const t of state.tokens) {
+      if (!t.map || t.nesting === -1 || t.type === 'inline' || t.type === 'html_block' || OWN_RENDER.has(t.type)) continue;
+      if (t.level !== 0 && t.type !== 'list_item_open') continue;
+      t.attrSet('data-line-start', String(t.map[0]));
+      t.attrSet('data-line-end', String(trimBlankTail(lines, t.map[0], t.map[1])));
+    }
+  });
+  // Wrap after the KaTeX plugin, which replaces both rules. The attributes go on the first tag of the output.
+  for (const name of OWN_RENDER) {
+    const inner = md.renderer.rules[name];
+    if (!inner) continue;
+    md.renderer.rules[name] = function (tokens, idx, options, env, slf) {
+      const html = inner.call(this, tokens, idx, options, env, slf);
+      const t = tokens[idx];
+      if (!t.map || t.level !== 0) return html;
+      const end = env && env.paperLines ? trimBlankTail(env.paperLines, t.map[0], t.map[1]) : t.map[1];
+      return html.replace(/^<([a-z][a-z0-9]*)/i, (m) => `${m} data-line-start="${t.map[0]}" data-line-end="${end}"`);
+    };
+  }
 }
 
 module.exports = { createRenderer, slugify, headingId, ID_PREFIX };

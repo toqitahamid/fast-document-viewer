@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/github/license/toqitahamid/fast-document-viewer)](LICENSE)
 [![VS Code](https://img.shields.io/badge/VS%20Code-%E2%89%A5%201.85-007ACC)](https://code.visualstudio.com/)
 
-A fast, efficient, read-only viewer for Markdown, PDF, HTML and LaTeX in VS Code and Cursor. Files appear as a clean printed page, and switching between them takes tens of milliseconds, including over Remote-SSH.
+A fast, efficient viewer for Markdown, PDF, HTML and LaTeX in VS Code and Cursor. Files appear as a clean printed page, and switching between them takes tens of milliseconds, including over Remote-SSH.
 
 ## Who is it for
 
@@ -20,13 +20,13 @@ A new webview tab costs about 1 s in VS Code and Cursor, and many viewers run on
 
 ## Features
 
-- **Markdown:** GFM, task lists, KaTeX math, syntax highlighting, relative images and links.
+- **Markdown:** GFM, task lists, KaTeX math, syntax highlighting, relative images and links. Click a block to edit its source in place; the file saves when you click away. See [docs/markdown-editing.md](docs/markdown-editing.md).
 - **PDF:** bundled pdf.js with zoom, fit-width, selectable text and find across all pages (Ctrl/Cmd+F). See [docs/pdf.md](docs/pdf.md).
 - **HTML:** rendered in a sandboxed panel with relative assets resolved.
 - **LaTeX:** an instant HTML preview with no TeX install, or the real PDF built by `latexmk`. See [docs/latex.md](docs/latex.md).
 - **Side by side:** one panel per editor column, and Open to the Side adds a second viewer.
 - **Live reload:** a changed file, such as a rebuilt PDF, refreshes on its own.
-- **Light and read-only:** no language server, no indexing, no telemetry.
+- **Light:** no language server, no indexing, no telemetry.
 
 ## Get started
 
@@ -38,7 +38,7 @@ A new webview tab costs about 1 s in VS Code and Cursor, and many viewers run on
    ```
 
 2. Open the Command Palette and run **Fast Document Viewer: Turn On All Viewers**. No settings file to edit. A short walkthrough opens under **Get Started** too.
-3. Open a `.md`, `.pdf`, `.html` or `.tex` file. It shows in the viewer in place of the text tab. Use **Edit as text** to see the source.
+3. Open a `.md`, `.pdf`, `.html` or `.tex` file. It shows in the viewer in place of the text tab. Click a Markdown block to edit it. For a whole file, or for LaTeX and HTML, use **Edit as Text**.
    If a PDF ever stays open as raw `%PDF-...` text, click the preview button (**Show Document View**) in the editor title bar to show it in the viewer. The **Fast Document Viewer** output channel logs why a PDF was not taken over.
 
 Requires VS Code 1.85 or newer, or a recent Cursor.

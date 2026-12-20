@@ -26,5 +26,8 @@ module.exports = {
   reloadWindow: 'Reload Window',
   undo: 'Undo',
   undone: 'Fast Document Viewer: previous settings restored.',
+  blockStale: 'Fast Document Viewer: the file changed while you were editing, so your edit was not applied.',
+  blockWriteFailed: 'Fast Document Viewer: could not write your edit. The file may be read-only.',
+  copyMyText: 'Copy my text',
   linkFailed: (href) => 'Fast Document Viewer: could not open ' + href,
 };

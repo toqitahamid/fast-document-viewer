@@ -136,9 +136,12 @@
   const MAX_HITS = 10000;
   const HYPH = /[-\u2010\u2011]/;
   const isLetter = (c) => !!c && /\p{L}/u.test(c);
+  // Dropped from text and query: soft hyphen, zero-width space (KaTeX puts one in every subscript and
+  // superscript), word joiner, byte order mark.
+  const INVISIBLE = /[\u00ad\u200b\u2060\ufeff]/;
 
   // Searchable text of one page from its text items ([{ str, hasEOL }]): case-folded (NFKC,
-  // lower case), whitespace runs as one space, a line end as a space, soft hyphens dropped, and a
+  // lower case), whitespace runs as one space, a line end as a space, INVISIBLE characters dropped, and a
   // hyphen between two letters dropped (with the line end after it), so "diffi-" + line end +
   // "culty" matches "difficulty". si[j] / so[j]: item index (-1 for a line end) and offset in
   // item.str of text[j].
@@ -146,7 +149,7 @@
     const raw = [];
     (items || []).forEach((it, i) => {
       const s = String((it && it.str) || '');
-      for (let o = 0; o < s.length; o++) if (s[o] !== '\u00ad') raw.push({ ch: s[o], i, o });
+      for (let o = 0; o < s.length; o++) if (!INVISIBLE.test(s[o])) raw.push({ ch: s[o], i, o });
       if (it && it.hasEOL) raw.push({ ch: ' ', i: -1, o: 0, eol: true });
     });
     let text = '';
@@ -219,6 +222,20 @@
     return k < 0 ? 0 : k;
   }
 
+  // ---- Find in rendered pages (Markdown, LaTeX preview): the same text rules over DOM text nodes ----
+  // parts: [{ str, br }], one per text node in document order; br: a block boundary or <br> comes before
+  // the node, so it counts as a line end (a space) and words of two blocks never run together.
+  function textsIndex(parts) {
+    const ps = parts || [];
+    return searchIndex(ps.map((p, i) => ({ str: p && p.str, hasEOL: !!(ps[i + 1] && ps[i + 1].br) })));
+  }
+  // Matches of an already normalized query q (see searchQuery) in such an index, each as ranges of
+  // node text [{ item, from, to }] (item: index into parts). At most max matches; none is ever empty.
+  function textHits(idx, q, max) {
+    return findAll(idx.text, q, max || MAX_HITS).map((a) => hitRanges(idx, a, q.length)).filter((rs) => rs.length);
+  }
+  const findInTexts = (parts, query, max) => textHits(textsIndex(parts), searchQuery(query), max);
+
   // Should a click on rendered Markdown open the block editor? Only a plain, still, single left click on a
   // block, outside links and controls; a drag or a double click selects text instead.
   function shouldEditClick(c) {
@@ -228,7 +245,7 @@
 
   if (typeof module === 'object' && module && module.exports) {
     module.exports = { shouldEditClick, toBytes, isHostMessage, pagesToEvict, createLru, figKey, figVersioned, resolveAnchor, safeDecode, isAllowedPdfUrl, linkBox, resolvePdfDest, namedActionPage,
-      searchIndex, searchQuery, findAll, hitRanges, splitHits, stepHit, firstHitFrom, MAX_PDF_BYTES, PAGE_WINDOW, FIG_CACHE_MAX, MAX_HITS };
+      searchIndex, searchQuery, findAll, hitRanges, splitHits, stepHit, firstHitFrom, textsIndex, textHits, findInTexts, MAX_PDF_BYTES, PAGE_WINDOW, FIG_CACHE_MAX, MAX_HITS };
   }
   if (typeof acquireVsCodeApi !== 'function') return;
 
@@ -269,8 +286,8 @@
   label('pdf-fit', 'Fit page width');
   label('pdf-100', 'Actual size, 100 percent');
   label('pdf', 'PDF pages', 'document');
-  // "Edit as text" is for LaTeX (and an empty panel); Markdown is edited in place, and a PDF has no text.
-  function syncBtn() { if (btn) btn.style.display = mode === 'pdf' || kind === 'md' ? 'none' : ''; }
+  // "Edit as text" opens the source of Markdown and LaTeX (blocks can also be edited in place); a PDF has no text.
+  function syncBtn() { if (btn) btn.style.display = mode === 'pdf' ? 'none' : ''; }
   syncBtn();
   content.classList.toggle('fdv-editable', editable);
   const html = document.getElementById('htmlframe');
@@ -521,9 +538,10 @@
     window.scrollTo(window.scrollX, Math.max(0, pg.div.offsetTop + target.top * pg.div.offsetHeight - 8));
   }
 
-  // ---- Find in PDF. Searches the text of every page (cached on the document, so a new or
-  // reloaded PDF starts fresh), not only the rendered ones, and highlights matches in the text
-  // layers of rendered pages. p.find = { q, hits: [{ page, start }], cur, pending, done }. ----
+  // ---- Find bar. One bar for both modes: in a PDF it searches the text of every page (cached on
+  // the document, so a new or reloaded PDF starts fresh), not only the rendered ones, and highlights
+  // matches in the text layers of rendered pages. p.find = { q, hits: [{ page, start }], cur, pending, done }.
+  // In Markdown and LaTeX previews it searches #content (see "Find in the rendered page" below). ----
   const make = (tag, props) => Object.assign(document.createElement(tag), props);
   const findBtn = make('button', { type: 'button', id: 'pdf-find', title: 'Find in PDF (Ctrl/Cmd+F)', textContent: 'Find' });
   findBtn.setAttribute('aria-label', 'Find in PDF');
@@ -548,17 +566,23 @@
   let findTimer;
 
   function openFind() {
-    if (mode !== 'pdf' || !pdf) return;
+    if (mode === 'pdf' && !pdf) return;
+    const name = mode === 'pdf' ? 'Find in PDF' : 'Find';
+    findInput.placeholder = name;
+    findInput.setAttribute('aria-label', name);
     findBar.hidden = false;
     findInput.focus();
     findInput.select();
-    if (findInput.value && !(pdf.find && pdf.find.q === searchQuery(findInput.value))) runSearch();
+    const q = searchQuery(findInput.value);
+    const s = mode === 'pdf' ? pdf.find : mdFind;
+    if (findInput.value && !(s && s.q === q)) runSearch();
   }
 
   function closeFind() {
     clearTimeout(findTimer);
     findBar.hidden = true;
     findCount.textContent = '';
+    if (mdFind) { mdFind = null; paintMd(); }
     if (!pdf) return;
     const p = pdf;
     p.find = null;
@@ -574,6 +598,7 @@
   // quiet: a reloaded PDF. Count and highlight, but keep the reading position.
   async function runSearch(quiet) {
     clearTimeout(findTimer);
+    if (mode !== 'pdf') { runMdSearch(quiet); return; }
     const p = pdf;
     if (!p) return;
     const q = searchQuery(findInput.value);
@@ -659,11 +684,154 @@
   }
 
   function stepFind(dir) {
+    if (mode !== 'pdf') { stepMd(dir); return; }
     const p = pdf;
     if (!p) return;
     const s = p.find;
     if (!s || s.q !== searchQuery(findInput.value)) { runSearch(); return; } // typed text not searched yet
     goToHit(p, s.cur < 0 && dir > 0 ? firstHitFrom(s.hits, p.cur || 0) : stepHit(s.hits.length, s.cur, dir));
+  }
+
+  // ---- Find in the rendered page (Markdown and LaTeX previews, both shown in #content with mode 'md').
+  // VS Code's own find widget does nothing in Cursor, so the find bar above serves these pages too.
+  // The text nodes are indexed once per page (again after any change to it); matches are painted with
+  // the CSS Custom Highlight API, which leaves the DOM alone: the inline block editor relies on the
+  // data-line-* blocks. Without that API the current match is only selected and scrolled to.
+  // mdFind = { q, ix (the index searched), hits: [[{ item, from, to }]], ranges: [Range], cur, done }.
+  const HAS_HL = typeof CSS !== 'undefined' && !!CSS && !!CSS.highlights && typeof Highlight === 'function';
+  const SKIP_SEL = 'script, style, noscript, template, textarea, select, .katex-mathml, .fdv-block-edit';
+  const BLOCK_SEL = 'p, div, li, ul, ol, dl, dt, dd, h1, h2, h3, h4, h5, h6, pre, blockquote, table, thead, tbody, tfoot, tr, td, th, caption, figure, figcaption, section, article, header, footer, details, summary, hr';
+  let mdIx = null; // { nodes: [Text], idx } of the page shown; null once the page changes
+  let mdFind = null;
+  const mdObserver = new MutationObserver(() => { mdIx = null; });
+  mdObserver.observe(content, { childList: true, subtree: true, characterData: true });
+
+  function mdIndex() {
+    if (mdIx) return mdIx;
+    mdObserver.takeRecords(); // changes made so far are in the index built now
+    const nodes = [], parts = [];
+    let block = null, brk = false;
+    const w = document.createTreeWalker(content, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (n.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
+        // Skipped: code that is not shown, KaTeX's MathML copy of each formula, the open block editor
+        // and the block it hides.
+        if (n.matches(SKIP_SEL) || n.hidden || (n.style && n.style.display === 'none')) return NodeFilter.FILTER_REJECT;
+        return n.tagName === 'BR' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      },
+    });
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (n.nodeType !== 3) { brk = true; continue; } // <br>
+      const b = n.parentElement && n.parentElement.closest(BLOCK_SEL);
+      parts.push({ str: n.data, br: brk || (nodes.length > 0 && b !== block) });
+      nodes.push(n);
+      block = b; brk = false;
+    }
+    mdIx = { nodes, idx: textsIndex(parts) };
+    return mdIx;
+  }
+
+  // One Range from the first to the last piece of a match (text in skipped nodes between is hidden).
+  function nodeRange(nodes, rs) {
+    try {
+      const r = document.createRange();
+      r.setStart(nodes[rs[0].item], rs[0].from);
+      r.setEnd(nodes[rs[rs.length - 1].item], rs[rs.length - 1].to);
+      return r;
+    } catch (e) { return null; }
+  }
+
+  function paintMd(all) {
+    if (!HAS_HL) return;
+    const s = mdFind;
+    if (all !== false) {
+      if (s && s.ranges.length) {
+        const h = new Highlight();
+        for (const r of s.ranges) h.add(r);
+        CSS.highlights.set('fdv-find', h);
+      } else CSS.highlights.delete('fdv-find');
+    }
+    const c = s && s.ranges[s.cur];
+    if (c) {
+      const h = new Highlight(c);
+      h.priority = 1; // paint over fdv-find
+      CSS.highlights.set('fdv-find-cur', h);
+    } else CSS.highlights.delete('fdv-find-cur');
+  }
+
+  const hasBox = (rect) => rect.width > 0 || rect.height > 0;
+
+  // First match that is not above the top of the window (where reading continues), else the first.
+  function firstVisible(ranges) {
+    for (let k = 0; k < ranges.length; k++) {
+      const rect = ranges[k].getBoundingClientRect();
+      if (hasBox(rect) && rect.bottom > 0) return k;
+    }
+    return ranges.length ? 0 : -1;
+  }
+
+  // Centre a match in the window, and inside any sideways scroller it sits in (code, wide math, tables).
+  function revealRange(r) {
+    let rect = r.getBoundingClientRect();
+    for (let el = r.startContainer.parentElement; el && el !== content && content.contains(el); el = el.parentElement) {
+      if (el.scrollWidth <= el.clientWidth + 1) continue;
+      const b = el.getBoundingClientRect();
+      if (rect.left < b.left || rect.right > b.right) {
+        el.scrollLeft += rect.left - b.left - Math.max(0, (b.width - rect.width) / 2);
+        rect = r.getBoundingClientRect();
+      }
+    }
+    if (!hasBox(rect)) { const el = r.startContainer.parentElement; if (el) el.scrollIntoView({ block: 'center', inline: 'nearest' }); return; }
+    window.scrollTo(window.scrollX, Math.max(0, window.scrollY + rect.top + rect.height / 2 - window.innerHeight / 2));
+  }
+
+  function goToMd(n) {
+    const s = mdFind;
+    if (!s || n < 0 || n >= s.ranges.length) return;
+    s.cur = n;
+    paintMd(false);
+    setCount(s);
+    const r = s.ranges[n];
+    if (!HAS_HL) {
+      const sel = window.getSelection();
+      if (sel) { sel.removeAllRanges(); sel.addRange(r); }
+    }
+    revealRange(r);
+  }
+
+  // quiet: the page was rendered again (an edit, a save). Count and paint, keep the position.
+  function runMdSearch(quiet) {
+    clearTimeout(findTimer);
+    const old = mdFind;
+    const q = searchQuery(findInput.value);
+    if (!q) { mdFind = null; paintMd(); findCount.textContent = ''; return; }
+    const ix = mdIndex();
+    const hits = [], ranges = [];
+    for (const rs of textHits(ix.idx, q, MAX_HITS)) {
+      const r = nodeRange(ix.nodes, rs);
+      if (r) { hits.push(rs); ranges.push(r); }
+    }
+    const s = { q, ix, hits, ranges, cur: -1, done: true };
+    mdFind = s;
+    paintMd();
+    if (!hits.length) { setCount(s); return; }
+    if (quiet === true) {
+      if (old && old.cur >= 0) s.cur = Math.min(old.cur, hits.length - 1);
+      paintMd(false);
+      setCount(s);
+      return;
+    }
+    // Typing more of the word: go on from the current match, as a browser does.
+    const at = old && old.ix === ix && old.hits[old.cur] ? old.hits[old.cur][0] : null;
+    const k = at ? hits.findIndex((h) => h[0].item > at.item || (h[0].item === at.item && h[0].from >= at.from)) : firstVisible(ranges);
+    goToMd(Math.max(0, k));
+  }
+
+  function stepMd(dir) {
+    const s = mdFind;
+    if (!s || s.q !== searchQuery(findInput.value)) { runMdSearch(); return; } // typed text not searched yet
+    if (!s.ranges.length) return;
+    goToMd(s.cur < 0 && dir > 0 ? firstVisible(s.ranges) : stepHit(s.ranges.length, s.cur, dir));
   }
 
   findBtn.addEventListener('click', openFind);
@@ -972,19 +1140,26 @@
     editable = !!m.editable && kind === 'md';
     content.classList.toggle('fdv-editable', editable);
     syncBtn();
+    mdIx = null; // the observer would only say so after this task
+    if (!findBar.hidden) { if (sameDoc) runMdSearch(true); else closeFind(); }
     if (m.sent) requestAnimationFrame(() => vscode.postMessage({ type: 'rendered', sent: m.sent, at: Date.now() }));
   }
 
   // ---- Selection and copy (md, LaTeX preview, PDF text layers) ----
   const selText = () => { const s = window.getSelection(); return s ? s.toString() : ''; };
+  const IS_MAC = /Mac/i.test(navigator.platform || navigator.userAgent || '');
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !findBar.hidden) { e.preventDefault(); closeFind(); return; }
-    if (mode === 'pdf' && pdf && (e.metaKey || e.ctrlKey) && !e.altKey) {
-      // Our own find bar: VS Code's find widget only sees the few pages that are rendered.
-      // stopPropagation keeps VS Code's webview key handler (on window) from opening it too.
+    // Our own find bar: in a PDF, VS Code's find widget only sees the few pages that are rendered, and
+    // in Cursor it does nothing at all. stopPropagation keeps VS Code's webview key handler (on window)
+    // from opening it too. Ctrl+F in the block editor on macOS stays the text box's "forward one character".
+    const inTa = e.target && e.target.tagName === 'TEXTAREA';
+    if ((mode === 'md' || pdf) && (e.metaKey || (e.ctrlKey && !(inTa && IS_MAC))) && !e.altKey) {
       const fk = (e.key || '').toLowerCase();
       if (fk === 'f' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); openFind(); return; }
       if (fk === 'g' && !findBar.hidden) { e.preventDefault(); e.stopPropagation(); stepFind(e.shiftKey ? -1 : 1); return; }
+    }
+    if (mode === 'pdf' && pdf && (e.metaKey || e.ctrlKey) && !e.altKey) {
       const zk = e.key;
       if (zk === '+' || zk === '=') { e.preventDefault(); setZoom(pdf.zoom * 1.2); return; }
       if (zk === '-' || zk === '_') { e.preventDefault(); setZoom(pdf.zoom / 1.2); return; }

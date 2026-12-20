@@ -16,6 +16,10 @@ Click a block in a rendered Markdown file to edit its source in place. This work
 - **Saving:** the file is saved right after the edit. If the file already had unsaved changes from a text editor, the edit is applied but not saved, so those changes are not saved behind your back. Save the file yourself.
 - **Undo:** Ctrl/Cmd+Z works inside the text box. After the edit is written, undo it from the text editor (**Edit as Text** in the Command Palette) or with git.
 
+## Find
+
+Ctrl/Cmd+F opens the viewer's own find bar on rendered Markdown. It does not change the page, so blocks stay clickable while it is open. See [find.md](find.md).
+
 ## Safety
 
 - The edit is applied only if the block's lines in the file are still exactly what the text box opened with. If the file changed meanwhile (another editor, git, a build), nothing is written. A message says so and offers **Copy my text**.
@@ -24,4 +28,4 @@ Click a block in a rendered Markdown file to edit its source in place. This work
 
 ## Edit as text
 
-For Markdown, the **Edit as text** button is gone from the viewer and the tab bar. The **Fast Document Viewer: Edit as Text** command in the Command Palette still opens the whole file as text. LaTeX and HTML keep the button.
+The **Edit as text** button (top right of the viewer, and in the tab bar) opens the whole file as text, for Markdown, LaTeX and HTML. The **Fast Document Viewer: Edit as Text** command in the Command Palette does the same.

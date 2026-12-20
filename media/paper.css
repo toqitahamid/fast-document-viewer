@@ -182,6 +182,10 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) #content { border: 1p
 /* Find matches. position: static undoes the absolute position of the text layer's own spans. */
 #pdf .textLayer .fdv-hl { position: static; color: transparent; background: rgba(255, 200, 0, 0.45); border-radius: 2px; margin: -1px; padding: 1px; }
 #pdf .textLayer .fdv-hl.cur { background: rgba(255, 110, 0, 0.6); outline: 1px solid rgba(200, 70, 0, 0.9); }
+/* Find matches in Markdown and LaTeX previews (CSS Custom Highlight API; the page DOM is not touched).
+   The current match is also underlined, so it does not depend on colour alone. */
+::highlight(fdv-find) { background-color: rgba(255, 200, 0, 0.45); }
+::highlight(fdv-find-cur) { background-color: rgba(255, 110, 0, 0.6); text-decoration: underline 2px rgba(200, 70, 0, 0.9); }
 
 #pdf .annotationLayer { position: absolute; inset: 0; overflow: hidden; z-index: 2; pointer-events: none; }
 #pdf .annotationLayer a { position: absolute; display: block; background: transparent; cursor: pointer; pointer-events: auto; text-decoration: none; }
@@ -198,6 +202,7 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) #content { border: 1p
   #edit-btn, #pdfbar, #pdffind, #paper-banner { display: none !important; }
   #content.fdv-editable [data-line-start]:hover { box-shadow: none !important; }
   #pdf .textLayer .fdv-hl { background: none !important; outline: 0 !important; }
+  ::highlight(fdv-find), ::highlight(fdv-find-cur) { background-color: transparent; text-decoration: none; }
   #content { max-width: none; padding: 0; border: 0 !important; }
   #content a { text-decoration: underline; }
   #content pre, #content blockquote, #content table, #content figure, #content .tex-fl { break-inside: avoid; }

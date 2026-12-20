@@ -1012,7 +1012,7 @@ function activate(ctx) {
     vscode.workspace.onDidOpenTextDocument((d) => {
       if (isMd(d.uri)) openTimes.set(d.uri.toString(), Date.now());
     }),
-    vscode.window.registerCustomEditorProvider(VIEW_TYPE, new Provider(ctx), { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.registerCustomEditorProvider(VIEW_TYPE, new Provider(ctx), { webviewOptions: { retainContextWhenHidden: true, enableFindWidget: true } }),
     vscode.window.onDidChangeActiveTextEditor((ed) => follow.onEditorChange(ed)),
     vscode.workspace.onDidChangeTextDocument((e) => follow.onDocChange(e)),
     vscode.workspace.onDidCloseTextDocument((d) => { openTimes.delete(d.uri.toString()); follow.onDocClose(d); }),

@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - Links inside PDFs are clickable. Internal links scroll to the target page. Web and mail links open outside the editor, and other schemes are ignored.
+- Find in PDFs: Ctrl/Cmd+F or the **Find** button searches every page, not only the rendered ones. It shows the match count (`3 / 27`), highlights matches, and steps with Enter and Shift+Enter. Words hyphenated across lines are found. See [docs/pdf.md](docs/pdf.md).
+- The Markdown custom editor now has the find widget (Ctrl/Cmd+F).
 
 ### Fixed
 

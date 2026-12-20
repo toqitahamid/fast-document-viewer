@@ -143,3 +143,33 @@ test('isSafeExternalUrl allows only http, https and mailto', () => {
   for (const s of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'vscode://x/y', 'command:foo', 'cmd:x',
     'a/b.pdf', '#x', '', 'https://a.b/\nx', 'https://a b', 'https://a.b/' + 'x'.repeat(2100), null, undefined, 5, {}]) assert.ok(!u.isSafeExternalUrl(s), String(s).slice(0, 30));
 });
+
+test('busyExpired: a PDF load older than 20 s no longer blocks', () => {
+  assert.equal(u.PDF_BUSY_MS, 20000);
+  assert.ok(!u.busyExpired(1000, 1000));
+  assert.ok(!u.busyExpired(1000, 1000 + 19999));
+  assert.ok(u.busyExpired(1000, 1000 + 20000));
+  assert.ok(u.busyExpired(1000, 1000 + 60000));
+});
+
+test('shouldRetryPdf retries a dropped load once, only while the user still wants it', () => {
+  const ok = { isRetry: false, pdfMode: true, stillWanted: true, alreadyShownOrLoading: false };
+  assert.ok(u.shouldRetryPdf(ok));
+  assert.ok(!u.shouldRetryPdf({ ...ok, isRetry: true }), 'a retry never retries');
+  assert.ok(!u.shouldRetryPdf({ ...ok, pdfMode: false }));
+  assert.ok(!u.shouldRetryPdf({ ...ok, stillWanted: false }), 'user moved to another tab');
+  assert.ok(!u.shouldRetryPdf({ ...ok, alreadyShownOrLoading: true }), 'shown or loading by a newer call');
+});
+
+test('pdfOffReason names each setting that is off', () => {
+  assert.equal(u.pdfOffReason({ pdfEnabled: true, replaceTextTab: true }), '');
+  assert.equal(u.pdfOffReason({ pdfEnabled: false, replaceTextTab: true }), 'fastDocViewer.pdf.enabled is off');
+  assert.equal(u.pdfOffReason({ pdfEnabled: true, replaceTextTab: false }), 'fastDocViewer.followPanel.replaceTextTab is off');
+  assert.equal(u.pdfOffReason({ pdfEnabled: false, replaceTextTab: false }),
+    'fastDocViewer.pdf.enabled and fastDocViewer.followPanel.replaceTextTab are off');
+});
+
+test('SHOW_PAPER_EXT covers every viewable type, PDF included', () => {
+  for (const e of ['.md', '.markdown', '.tex', '.html', '.htm', '.pdf']) assert.match(e, u.SHOW_PAPER_EXT);
+  for (const e of ['.txt', '.json', '.pdfx', 'pdf', '.mdx']) assert.doesNotMatch(e, u.SHOW_PAPER_EXT);
+});

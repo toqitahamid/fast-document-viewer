@@ -127,6 +127,25 @@ function migrateAssociations(cur) {
   return { value: cur, changed: false };
 }
 
+// ---- PDF takeover guards ----
+// A load that has not finished after this long is treated as hung, so it cannot block the file forever.
+const PDF_BUSY_MS = 20000;
+const busyExpired = (startedAt, now) => now - startedAt >= PDF_BUSY_MS;
+// Retry a PDF load that was dropped as stale (another show started, or the panel closed) only once,
+// only while the PDF viewer is on, the user still wants this PDF, and no other load of it is running or done.
+function shouldRetryPdf({ isRetry, pdfMode, stillWanted, alreadyShownOrLoading }) {
+  return !isRetry && !!pdfMode && !!stillWanted && !alreadyShownOrLoading;
+}
+// Why PDF text tabs are not taken over, naming each setting that is off ('' when the PDF viewer is on).
+function pdfOffReason({ pdfEnabled, replaceTextTab }) {
+  const off = [];
+  if (!pdfEnabled) off.push('fastDocViewer.pdf.enabled');
+  if (!replaceTextTab) off.push('fastDocViewer.followPanel.replaceTextTab');
+  return off.length ? off.join(' and ') + (off.length > 1 ? ' are' : ' is') + ' off' : '';
+}
+// File types that have the "Show Document View" title-bar button (keep in step with package.json `when` clauses).
+const SHOW_PAPER_EXT = /^\.(md|markdown|tex|html?|pdf)$/;
+
 // Links that may leave a PDF: web and mail only, never code-executing or local schemes.
 function isSafeExternalUrl(s) {
   if (typeof s !== 'string' || !s || s.length > 2048) return false;
@@ -140,4 +159,5 @@ module.exports = {
   isRealScheme, makeNonce, escHtml, stripStyleEnd, stripScriptEnd, shellCsp, htmlPageCsp, injectIntoHead, buildHtmlPage,
   pathUnder, inRoots, uniqueBy, mirrorHit, recentlySaved, pruneSaves, SAVE_WINDOW_MS, MAX_POST_BYTES, tooBigToPost, hasTabFor,
   addPdfAssociation, restorePdfAssociation,
+  PDF_BUSY_MS, busyExpired, shouldRetryPdf, pdfOffReason, SHOW_PAPER_EXT,
 };

@@ -22,3 +22,19 @@ test('media/fonts has every KaTeX font file, identical to the installed version'
     assert.ok(fs.readFileSync(mine).equals(fs.readFileSync(path.join(src, f))), 'font differs: ' + f);
   }
 });
+
+// A PDF that opened as raw text needs the title-bar button as a way back into the viewer.
+test('package.json shows the showPaper button on .pdf text tabs, with the same types as util', () => {
+  const { SHOW_PAPER_EXT } = require('../src/util');
+  const menus = require('../package.json').contributes.menus;
+  const entries = Object.values(menus).flat().filter((m) => m.command === 'fastDocViewer.showPaper');
+  assert.equal(entries.length, 2);
+  for (const m of entries) {
+    const src = /resourceExtname =~ \/(.*)\//.exec(m.when);
+    assert.ok(src, 'no resourceExtname regex in: ' + m.when);
+    const re = new RegExp(src[1]);
+    assert.equal(re.source, SHOW_PAPER_EXT.source);
+    for (const e of ['.pdf', '.md', '.markdown', '.tex', '.html', '.htm']) assert.match(e, re);
+    assert.doesNotMatch('.txt', re);
+  }
+});

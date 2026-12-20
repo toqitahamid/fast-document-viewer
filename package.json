@@ -211,14 +211,14 @@
         },
         {
           "command": "fastDocViewer.showPaper",
-          "when": "!activeWebviewPanelId && resourceExtname =~ /^\\.(md|markdown|tex|html?)$/",
+          "when": "!activeWebviewPanelId && resourceExtname =~ /^\\.(md|markdown|tex|html?|pdf)$/",
           "group": "navigation"
         }
       ],
       "commandPalette": [
         {
           "command": "fastDocViewer.showPaper",
-          "when": "resourceExtname =~ /^\\.(md|markdown|tex|html?)$/"
+          "when": "resourceExtname =~ /^\\.(md|markdown|tex|html?|pdf)$/"
         }
       ]
     },

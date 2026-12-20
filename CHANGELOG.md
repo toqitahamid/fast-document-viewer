@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Links inside PDFs are clickable. Internal links scroll to the target page. Web and mail links open outside the editor, and other schemes are ignored.
 
+### Fixed
+
+- A PDF could stay open as raw `%PDF-...` text instead of opening in the viewer, with nothing in the log. A load dropped because another show started now retries once while the PDF is still wanted. A PDF opened as a text editor now triggers the viewer too, in case the tab event was missed. A load that hangs no longer blocks the file for more than 20 s. A PDF text tab that comes back within 1.5 s of a load (a double-click) is closed again, and a PDF opened again right after another file is no longer skipped as a duplicate.
+- The **Show Document View** title-bar button now shows on a raw PDF text tab and opens it in the viewer.
+- The **Fast Document Viewer** output channel now logs why a PDF was not taken over: already loading, duplicate event, dropped as stale, or the PDF viewer settings are off.
+
 ## [0.9.3]
 
 ### Fixed

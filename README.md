@@ -21,7 +21,7 @@ A new webview tab costs about 1 s in VS Code and Cursor, and many viewers run on
 ## Features
 
 - **Markdown:** GFM, task lists, KaTeX math, syntax highlighting, relative images and links.
-- **PDF:** bundled pdf.js with zoom, fit-width and selectable text.
+- **PDF:** bundled pdf.js with zoom, fit-width, selectable text and find across all pages (Ctrl/Cmd+F). See [docs/pdf.md](docs/pdf.md).
 - **HTML:** rendered in a sandboxed panel with relative assets resolved.
 - **LaTeX:** an instant HTML preview with no TeX install, or the real PDF built by `latexmk`. See [docs/latex.md](docs/latex.md).
 - **Side by side:** one panel per editor column, and Open to the Side adds a second viewer.

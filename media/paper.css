@@ -70,6 +70,12 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) #content { border: 1p
 #pdfbar button { font: 12px sans-serif; background: #555; color: #fff; border: 0; border-radius: 3px; padding: 2px 8px; cursor: pointer; }
 #pdfbar button:hover { background: #767676; }
 #pdf-page { min-width: 52px; text-align: center; }
+#pdffind { position: fixed; top: 40px; right: 12px; z-index: 11; display: flex; gap: 4px; align-items: center; font: 12px sans-serif; background: rgba(40,40,40,0.92); color: #eee; border-radius: 4px; padding: 4px 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.4); }
+#pdffind[hidden] { display: none; }
+#pdffind input { width: 180px; font: 12px sans-serif; background: #222; color: #fff; border: 1px solid #777; border-radius: 3px; padding: 2px 6px; -webkit-user-select: text; user-select: text; }
+#pdffind button { font: 12px sans-serif; background: #555; color: #fff; border: 0; border-radius: 3px; padding: 2px 7px; cursor: pointer; }
+#pdffind button:hover { background: #767676; }
+#pdffind-count { min-width: 64px; text-align: center; white-space: nowrap; }
 /* LaTeX preview (src/tex.js) */
 #content .tex-title { text-align: center; margin: 0 0 1.6em; }
 #content .tex-title h1 { text-align: center; margin: 0.4em 0 0.6em; font-size: 1.7em; }
@@ -163,10 +169,13 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) #content { border: 1p
 #content table.tex-tab.norule { border: 0; }
 /* Text selection and PDF text layer (pdf.js 3.11 does not ship this CSS in the UMD build) */
 #content, #pdf, #pdf .pdf-page { -webkit-user-select: text; user-select: text; }
-#edit-btn, #pdfbar { -webkit-user-select: none; user-select: none; }
+#edit-btn, #pdfbar, #pdffind { -webkit-user-select: none; user-select: none; }
 #pdf .textLayer { position: absolute; inset: 0; overflow: hidden; opacity: 1; line-height: 1; text-align: initial; z-index: 1; --scale-factor: 1; }
 #pdf .textLayer span, #pdf .textLayer br { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
 #pdf .textLayer ::selection { background: rgba(0, 100, 255, 0.25); }
+/* Find matches. position: static undoes the absolute position of the text layer's own spans. */
+#pdf .textLayer .fdv-hl { position: static; color: transparent; background: rgba(255, 200, 0, 0.45); border-radius: 2px; margin: -1px; padding: 1px; }
+#pdf .textLayer .fdv-hl.cur { background: rgba(255, 110, 0, 0.6); outline: 1px solid rgba(200, 70, 0, 0.9); }
 
 #pdf .annotationLayer { position: absolute; inset: 0; overflow: hidden; z-index: 2; pointer-events: none; }
 #pdf .annotationLayer a { position: absolute; display: block; background: transparent; cursor: pointer; pointer-events: auto; text-decoration: none; }
@@ -180,7 +189,8 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) #content { border: 1p
     --hl-comment: #5a6370; --hl-keyword: #a71d5d; --hl-string: #0b6e4f; --hl-number: #0044aa;
   }
   html, body, html.pdf-mode, html.pdf-mode body { background: #fff !important; color: #000; }
-  #edit-btn, #pdfbar, #paper-banner { display: none !important; }
+  #edit-btn, #pdfbar, #pdffind, #paper-banner { display: none !important; }
+  #pdf .textLayer .fdv-hl { background: none !important; outline: 0 !important; }
   #content { max-width: none; padding: 0; border: 0 !important; }
   #content a { text-decoration: underline; }
   #content pre, #content blockquote, #content table, #content figure, #content .tex-fl { break-inside: avoid; }

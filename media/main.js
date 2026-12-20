@@ -132,8 +132,96 @@
     }
   }
 
+  // ---- PDF search (pure) ----
+  const MAX_HITS = 10000;
+  const HYPH = /[-\u2010\u2011]/;
+  const isLetter = (c) => !!c && /\p{L}/u.test(c);
+
+  // Searchable text of one page from its text items ([{ str, hasEOL }]): case-folded (NFKC,
+  // lower case), whitespace runs as one space, a line end as a space, soft hyphens dropped, and a
+  // hyphen between two letters dropped (with the line end after it), so "diffi-" + line end +
+  // "culty" matches "difficulty". si[j] / so[j]: item index (-1 for a line end) and offset in
+  // item.str of text[j].
+  function searchIndex(items) {
+    const raw = [];
+    (items || []).forEach((it, i) => {
+      const s = String((it && it.str) || '');
+      for (let o = 0; o < s.length; o++) if (s[o] !== '\u00ad') raw.push({ ch: s[o], i, o });
+      if (it && it.hasEOL) raw.push({ ch: ' ', i: -1, o: 0, eol: true });
+    });
+    let text = '';
+    const si = [], so = [];
+    for (let j = 0; j < raw.length; j++) {
+      const r = raw[j];
+      if (HYPH.test(r.ch) && isLetter(raw[j - 1] && raw[j - 1].ch)) {
+        const n = raw[j + 1] && raw[j + 1].eol ? j + 2 : j + 1;
+        if (raw[n] && isLetter(raw[n].ch)) { j = n - 1; continue; }
+      }
+      if (/\s/.test(r.ch)) {
+        if (!text || text.endsWith(' ')) continue;
+        text += ' '; si.push(r.i); so.push(r.o);
+        continue;
+      }
+      for (const c of r.ch.normalize('NFKC').toLowerCase()) { text += c; si.push(r.i); so.push(r.o); }
+    }
+    return { text, si, so };
+  }
+  const searchQuery = (q) => searchIndex([{ str: String(q || '') }]).text.trim();
+
+  // Start offsets of non-overlapping matches of q in text (at most max).
+  function findAll(text, q, max) {
+    const out = [];
+    if (!q) return out;
+    const cap = max || MAX_HITS;
+    for (let a = text.indexOf(q); a >= 0 && out.length < cap; a = text.indexOf(q, a + q.length)) out.push(a);
+    return out;
+  }
+
+  // A match [start, start + len) of the searchable text as ranges of item text: [{ item, from, to }].
+  function hitRanges(idx, start, len) {
+    const out = [];
+    for (let j = start; j < start + len && j < idx.si.length; j++) {
+      const i = idx.si[j], o = idx.so[j];
+      if (i < 0) continue;
+      const l = out[out.length - 1];
+      if (l && l.item === i && o >= l.from) l.to = Math.max(l.to, o + 1);
+      else out.push({ item: i, from: o, to: o + 1 });
+    }
+    return out;
+  }
+
+  // One text span's string cut into plain and highlighted pieces. ranges: [{ from, to, cur }].
+  function splitHits(str, ranges) {
+    const out = [];
+    let at = 0;
+    for (const r of [...ranges].sort((a, b) => a.from - b.from)) {
+      const f = Math.max(r.from, at), t = Math.min(r.to, str.length);
+      if (t <= f) continue;
+      if (f > at) out.push({ text: str.slice(at, f), cls: '' });
+      out.push({ text: str.slice(f, t), cls: r.cur ? 'fdv-hl cur' : 'fdv-hl' });
+      at = t;
+    }
+    if (at < str.length) out.push({ text: str.slice(at), cls: '' });
+    return out;
+  }
+
+  // Next (dir 1) or previous (dir -1) match index, wrapping; -1 when there are none.
+  function stepHit(n, cur, dir) {
+    if (!n) return -1;
+    const from = cur < 0 ? (dir > 0 ? -1 : 0) : cur;
+    return (((from + dir) % n) + n) % n;
+  }
+
+  // First match on or after a page, else the first match; -1 when there are none.
+  function firstHitFrom(hits, page) {
+    if (!hits.length) return -1;
+    const k = hits.findIndex((h) => h.page >= page);
+    return k < 0 ? 0 : k;
+  }
+
   if (typeof module === 'object' && module && module.exports) {
-    module.exports = { toBytes, isHostMessage, pagesToEvict, createLru, figKey, figVersioned, resolveAnchor, safeDecode, isAllowedPdfUrl, linkBox, resolvePdfDest, namedActionPage, MAX_PDF_BYTES, PAGE_WINDOW, FIG_CACHE_MAX };
+    module.exports = { toBytes, isHostMessage, pagesToEvict, createLru, figKey, figVersioned, resolveAnchor, safeDecode, isAllowedPdfUrl, linkBox, resolvePdfDest, namedActionPage,
+      searchIndex, searchQuery, findAll, hitRanges, splitHits, stepHit, firstHitFrom, MAX_PDF_BYTES, PAGE_WINDOW, FIG_CACHE_MAX, MAX_HITS };
   }
   if (typeof acquireVsCodeApi !== 'function') return;
 
@@ -208,6 +296,7 @@
     content.style.display = isPdf ? 'none' : '';
     pdfEl.hidden = !isPdf;
     bar.hidden = !isPdf;
+    if (!isPdf) closeFind();
     if (btn) btn.style.display = isPdf ? 'none' : '';
   }
 
@@ -231,6 +320,7 @@
     pg.gen = 0;
     if (pg.canvas) { pg.canvas.width = 0; pg.canvas.height = 0; pg.canvas.remove(); pg.canvas = null; }
     if (pg.tl) { pg.tl.remove(); pg.tl = null; }
+    pg.tlDivs = null; pg.tlStrs = null; pg.hl = null;
     if (pg.al) { pg.al.remove(); pg.al = null; }
     if (pg.page) { try { pg.page.cleanup(); } catch (e) { /* ignore */ } pg.page = null; }
   }
@@ -308,7 +398,7 @@
         vscode.postMessage({ type: 'pdfShown', key: p.key, name: p.name, pages: p.doc.numPages, sent: shownSent, at: Date.now() });
         shownSent = 0;
       }
-      await buildTextLayer(p, pg, page, vp, gen);
+      await buildTextLayer(p, pg, page, vp, gen, i);
       await buildLinkLayer(p, pg, page, vp, gen, i);
     } catch (e) {
       if (pg.gen === gen) pg.gen = -1; // allow a retry
@@ -318,19 +408,23 @@
 
   // Selectable, invisible text over the canvas (pdf.js 3.11 renderTextLayer). A new layer
   // replaces the old one only when it is complete, so a selection is not lost half-way.
-  async function buildTextLayer(p, pg, page, vp, gen) {
+  // textDivs[k] is the span of textContent.items[k] (pdf.js 3.11 pushes both for every item
+  // with a str); search highlights rely on that.
+  async function buildTextLayer(p, pg, page, vp, gen, i) {
     const lib = window.pdfjsLib;
     if (!lib || !lib.renderTextLayer) return;
     let tl = null;
     try {
-      const tc = await page.getTextContent();
+      let tc = p.tc[i] || await page.getTextContent();
       if (pdf !== p || p.gen !== gen || pg.gen !== gen) return;
+      if (p.tc[i]) tc = p.tc[i]; else p.tc[i] = tc; // one copy per page, shared with search
       tl = document.createElement('div');
       tl.className = 'textLayer';
       tl.style.setProperty('--scale-factor', String(vp.scale));
       pg.tlNew = tl;
       pg.div.appendChild(tl);
-      const task = lib.renderTextLayer({ textContentSource: tc, container: tl, viewport: vp, textDivs: [] });
+      const divs = [], strs = [];
+      const task = lib.renderTextLayer({ textContentSource: tc, container: tl, viewport: vp, textDivs: divs, textContentItemsStr: strs });
       pg.tlTask = task;
       await task.promise;
       pg.tlTask = null;
@@ -338,6 +432,11 @@
       pg.tlNew = null;
       if (pg.tl) pg.tl.remove();
       pg.tl = tl;
+      // Without one span per item, highlights would land on the wrong text: show none.
+      const aligned = divs.length === tc.items.length;
+      pg.tlDivs = aligned ? divs : null; pg.tlStrs = aligned ? strs : null; pg.hl = null;
+      paintHits(p, i);
+      if (p.find && p.find.pending === i) { p.find.pending = -1; scrollToCur(p); }
     } catch (e) {
       if (tl) tl.remove();
       pg.tlNew = null; pg.tlTask = null;
@@ -409,6 +508,157 @@
     window.scrollTo(window.scrollX, Math.max(0, pg.div.offsetTop + target.top * pg.div.offsetHeight - 8));
   }
 
+  // ---- Find in PDF. Searches the text of every page (cached on the document, so a new or
+  // reloaded PDF starts fresh), not only the rendered ones, and highlights matches in the text
+  // layers of rendered pages. p.find = { q, hits: [{ page, start }], cur, pending, done }. ----
+  const make = (tag, props) => Object.assign(document.createElement(tag), props);
+  const findBtn = make('button', { type: 'button', id: 'pdf-find', title: 'Find in PDF (Ctrl/Cmd+F)', textContent: 'Find' });
+  findBtn.setAttribute('aria-label', 'Find in PDF');
+  bar.insertBefore(findBtn, pageLabel);
+  const findBar = make('div', { id: 'pdffind', hidden: true });
+  findBar.setAttribute('role', 'search');
+  const findInput = make('input', { type: 'text', placeholder: 'Find in PDF', spellcheck: false, autocomplete: 'off' });
+  findInput.setAttribute('aria-label', 'Find in PDF');
+  const findCount = make('span', { id: 'pdffind-count' });
+  findCount.setAttribute('aria-live', 'polite');
+  findBar.append(findInput, findCount, ...[
+    ['\u2191', 'Previous match (Shift+Enter)', () => stepFind(-1)],
+    ['\u2193', 'Next match (Enter)', () => stepFind(1)],
+    ['\u00d7', 'Close (Esc)', () => closeFind()],
+  ].map(([text, title, fn]) => {
+    const b = make('button', { type: 'button', textContent: text, title });
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', fn);
+    return b;
+  }));
+  document.body.appendChild(findBar);
+  let findTimer;
+
+  function openFind() {
+    if (mode !== 'pdf' || !pdf) return;
+    findBar.hidden = false;
+    findInput.focus();
+    findInput.select();
+    if (findInput.value && !(pdf.find && pdf.find.q === searchQuery(findInput.value))) runSearch();
+  }
+
+  function closeFind() {
+    clearTimeout(findTimer);
+    findBar.hidden = true;
+    findCount.textContent = '';
+    if (!pdf) return;
+    const p = pdf;
+    p.find = null;
+    p.pages.forEach((pg, i) => paintHits(p, i));
+  }
+
+  function setCount(s) {
+    const n = s.hits.length;
+    const total = n >= MAX_HITS ? MAX_HITS + '+' : String(n);
+    findCount.textContent = !n ? (s.done ? 'No results' : '\u2026') : (s.cur + 1) + ' / ' + total + (s.done ? '' : '\u2026');
+  }
+
+  // quiet: a reloaded PDF. Count and highlight, but keep the reading position.
+  async function runSearch(quiet) {
+    clearTimeout(findTimer);
+    const p = pdf;
+    if (!p) return;
+    const q = searchQuery(findInput.value);
+    const s = { q, hits: [], cur: -1, pending: -1, done: false };
+    p.find = s; // any older search of this document sees p.find !== its own and stops
+    p.pages.forEach((pg, i) => paintHits(p, i));
+    if (!q) { findCount.textContent = ''; return; }
+    setCount(s);
+    const from = p.cur || 0;
+    for (let i = 0; i < p.pages.length && s.hits.length < MAX_HITS; i++) {
+      let idx = p.idx[i];
+      if (!idx) {
+        let tc = null;
+        if (!p.tc[i]) {
+          try { tc = await (await p.doc.getPage(i + 1)).getTextContent(); } catch (e) { tc = null; }
+          if (pdf !== p || p.find !== s) return;
+          if (tc && !p.tc[i]) p.tc[i] = tc;
+        }
+        // Always index the cached copy: the text layer is built from it too, so item k is span k.
+        if (p.tc[i]) idx = p.idx[i] = searchIndex(p.tc[i].items);
+        else idx = searchIndex([]); // unreadable page: no matches, try again on the next search
+      }
+      for (const a of findAll(idx.text, q, MAX_HITS - s.hits.length)) s.hits.push({ page: i, start: a });
+      paintHits(p, i);
+      if (s.cur < 0 && i >= from && quiet !== true) {
+        const k = firstHitFrom(s.hits, from);
+        if (k >= 0 && s.hits[k].page >= from) { goToHit(p, k); continue; }
+      }
+      setCount(s);
+    }
+    s.done = true;
+    if (s.cur < 0 && s.hits.length && quiet !== true) goToHit(p, 0); else setCount(s);
+  }
+
+  // Highlight this page's matches in its text layer (or clear them when there is no search).
+  function paintHits(p, i) {
+    const pg = p.pages[i];
+    if (!pg || !pg.tlDivs) return;
+    for (const k of pg.hl || []) if (pg.tlDivs[k]) pg.tlDivs[k].textContent = pg.tlStrs[k];
+    pg.hl = [];
+    const s = p.find, idx = p.idx[i];
+    if (!s || !s.q || !idx) return;
+    const byItem = new Map();
+    s.hits.forEach((h, n) => {
+      if (h.page !== i) return;
+      for (const r of hitRanges(idx, h.start, s.q.length)) {
+        if (!byItem.has(r.item)) byItem.set(r.item, []);
+        byItem.get(r.item).push({ from: r.from, to: r.to, cur: n === s.cur });
+      }
+    });
+    for (const [k, ranges] of byItem) {
+      const d = pg.tlDivs[k], str = pg.tlStrs[k];
+      if (!d || typeof str !== 'string') continue;
+      d.textContent = '';
+      for (const seg of splitHits(str, ranges)) {
+        d.append(seg.cls ? make('span', { className: seg.cls, textContent: seg.text }) : seg.text);
+      }
+      pg.hl.push(k);
+    }
+  }
+
+  function scrollToCur(p) {
+    const s = p.find, h = s && s.hits[s.cur];
+    if (!h) return;
+    const el = p.pages[h.page].div.querySelector('.fdv-hl.cur');
+    if (el) el.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
+
+  // Make match n current. A page without a text layer yet is scrolled into view first; the
+  // match is centred once its text layer is built (see buildTextLayer).
+  function goToHit(p, n) {
+    const s = p.find;
+    if (!s || n < 0 || n >= s.hits.length) return;
+    const old = s.hits[s.cur];
+    s.cur = n;
+    const h = s.hits[n];
+    if (old && old.page !== h.page) paintHits(p, old.page);
+    paintHits(p, h.page);
+    setCount(s);
+    const pg = p.pages[h.page];
+    if (pg.tlDivs) { s.pending = -1; scrollToCur(p); }
+    else { s.pending = h.page; window.scrollTo(window.scrollX, Math.max(0, pg.div.offsetTop - 8)); }
+  }
+
+  function stepFind(dir) {
+    const p = pdf;
+    if (!p) return;
+    const s = p.find;
+    if (!s || s.q !== searchQuery(findInput.value)) { runSearch(); return; } // typed text not searched yet
+    goToHit(p, s.cur < 0 && dir > 0 ? firstHitFrom(s.hits, p.cur || 0) : stepHit(s.hits.length, s.cur, dir));
+  }
+
+  findBtn.addEventListener('click', openFind);
+  findInput.addEventListener('input', () => { clearTimeout(findTimer); findTimer = setTimeout(runSearch, 150); });
+  findInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
+  });
+
   function observe() {
     if (!pdf) return;
     const p = pdf;
@@ -445,6 +695,7 @@
     for (let i = 0; i < pdf.pages.length; i++) {
       if (pdf.pages[i].div.offsetTop <= probe) cur = i; else break;
     }
+    pdf.cur = cur;
     pageLabel.textContent = 'Page ' + (cur + 1) + ' of ' + pdf.pages.length + ', ' + Math.round(pdf.zoom * 100) + '%';
     evictFar(cur);
   }
@@ -466,6 +717,7 @@
     if (mode === 'md') scrolls.set(currentKey, window.scrollY); else savePdfState();
     if (!same) {
       closePdf();
+      closeFind();
       currentKey = m.key;
       setMode('pdf');
       pageLabel.textContent = 'Loading PDF\u2026';
@@ -480,7 +732,7 @@
       if (my !== seq) { doc.destroy(); return; }
       const v = first.getViewport({ scale: 1 });
       const saved = pdfState.get(m.key) || { frac: 0, zoom: 1 };
-      const p = { doc, key: m.key, name: m.name, zoom: saved.zoom, fit: !!saved.fit, gen: 1, pages: [], vis: new Set(), io: null };
+      const p = { doc, key: m.key, name: m.name, zoom: saved.zoom, fit: !!saved.fit, gen: 1, pages: [], vis: new Set(), io: null, tc: [], idx: [], find: null, cur: 0 };
       const frag = document.createDocumentFragment();
       for (let i = 0; i < doc.numPages; i++) {
         const div = document.createElement('div');
@@ -488,7 +740,7 @@
         div.dataset.i = String(i);
         div.setAttribute('role', 'group');
         div.setAttribute('aria-label', 'Page ' + (i + 1) + ' of ' + doc.numPages);
-        p.pages.push({ div, canvas: null, page: null, tl: null, tlNew: null, al: null, tlTask: null, gen: 0, task: null, w: i === 0 ? v.width : 0, h: i === 0 ? v.height : 0 });
+        p.pages.push({ div, canvas: null, page: null, tl: null, tlNew: null, tlDivs: null, tlStrs: null, hl: null, al: null, tlTask: null, gen: 0, task: null, w: i === 0 ? v.width : 0, h: i === 0 ? v.height : 0 });
         frag.appendChild(div);
       }
       const old = same ? pdf : null;
@@ -505,6 +757,7 @@
       window.scrollTo(0, saved.frac * document.documentElement.scrollHeight);
       observe();
       updatePage();
+      if (!findBar.hidden) runSearch(true); // a reloaded PDF: search its new text, do not jump
     } catch (e) {
       if (doc) { try { doc.destroy(); } catch (e2) { /* ignore */ } }
       if (my === seq) {
@@ -695,7 +948,13 @@
   // ---- Selection and copy (md, LaTeX preview, PDF text layers) ----
   const selText = () => { const s = window.getSelection(); return s ? s.toString() : ''; };
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !findBar.hidden) { e.preventDefault(); closeFind(); return; }
     if (mode === 'pdf' && pdf && (e.metaKey || e.ctrlKey) && !e.altKey) {
+      // Our own find bar: VS Code's find widget only sees the few pages that are rendered.
+      // stopPropagation keeps VS Code's webview key handler (on window) from opening it too.
+      const fk = (e.key || '').toLowerCase();
+      if (fk === 'f' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); openFind(); return; }
+      if (fk === 'g' && !findBar.hidden) { e.preventDefault(); e.stopPropagation(); stepFind(e.shiftKey ? -1 : 1); return; }
       const zk = e.key;
       if (zk === '+' || zk === '=') { e.preventDefault(); setZoom(pdf.zoom * 1.2); return; }
       if (zk === '-' || zk === '_') { e.preventDefault(); setZoom(pdf.zoom / 1.2); return; }

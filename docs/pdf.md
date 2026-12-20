@@ -14,4 +14,10 @@ Press **Ctrl+F** (**Cmd+F** on macOS) in a PDF, or click **Find** in the toolbar
 
 The text of each page is read once per PDF. A rebuilt PDF is searched again with the same query.
 
-Markdown, HTML and LaTeX previews use the editor's own find widget (Ctrl/Cmd+F). Their whole text is in the page, so it finds everything. In a PDF it would only see the few pages that are drawn, so the viewer uses its own bar there. If the focus is outside the PDF (for example, on the tab), Ctrl/Cmd+F may open the editor's widget instead. Click the page first, or use the **Find** button.
+Markdown and LaTeX previews use the same find bar; see [find.md](find.md). The editor's own find widget would only see the few PDF pages that are drawn. If the focus is outside the PDF (for example, on the tab), Ctrl/Cmd+F may open the editor's widget instead. Click the page first, or use the **Find** button.
+
+## Why PDFs briefly open as text
+
+The extension sets `workbench.editorAssociations` to `{"*.pdf": "default"}` so it can swap the PDF tab for its own viewer. For a moment the editor opens the file as text. A PDF is binary, so the editor may think it has "unusual line terminators" and ask to remove them. Saving after that would corrupt the PDF.
+
+The extension turns that prompt off for PDFs only (`[pdf]` language default `editor.unusualLineTerminators: "off"`). Other file types keep your setting. If the prompt ever shows for a PDF, click **Ignore**, never **Remove Unusual Line Terminators**.

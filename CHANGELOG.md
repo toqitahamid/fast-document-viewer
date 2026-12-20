@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.10.1]
+
+### Added
+
+- Find in Markdown and the LaTeX preview: Ctrl/Cmd+F opens the same find bar as in PDFs, with a match count, highlights, and Enter/Shift+Enter. The editor's own find widget did nothing in Cursor. See [docs/find.md](docs/find.md).
+
+### Fixed
+
+- The **Edit as text** button is back for Markdown, in the viewer and the tab bar. Clicking a block to edit it still works.
+- Opening a PDF no longer shows the "Detected unusual line terminators" prompt. The extension contributes a `pdf` language with `editor.unusualLineTerminators` off. Removing those characters would have corrupted the PDF.
+
 ## [0.10.0]
 
 ### Added

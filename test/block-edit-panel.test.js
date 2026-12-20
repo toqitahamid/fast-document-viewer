@@ -173,7 +173,7 @@ test('after our own save, the disk poll does not render the same Markdown again'
   } finally { vscode.workspace.textDocuments = []; }
 });
 
-test('custom editor (Provider): no "Edit as text" button, and block edits work there too', async () => {
+test('custom editor (Provider): has the "Edit as text" button, and block edits work there too', async () => {
   const doc = fakeDoc('/w/tab.md', 'one\n\ntwo\n');
   logs.length = 0; warnings.length = 0;
   const posts = [];
@@ -183,7 +183,7 @@ test('custom editor (Provider): no "Edit as text" button, and block edits work t
   const subs = [];
   vscode.workspace.onDidChangeTextDocument = (fn) => { subs.push(fn); return { dispose() {} }; };
   new Provider({ extensionUri: vscode.Uri.file(path.join(__dirname, '..')), subscriptions: [] }).resolveCustomTextEditor(doc, panel);
-  assert.ok(!panel.webview.html.includes('id="edit-btn"'));
+  assert.ok(panel.webview.html.includes('id="edit-btn"'));
   assert.match(panel.webview.html, /data-key="file:\/\/\/w\/tab\.md" data-kind="md" data-editable="1"/);
   onMsg({ type: 'editStart', req: 1, key: doc.uri.toString(), start: 2, end: 3 });
   onMsg({ type: 'editBlock', key: doc.uri.toString(), start: 2, end: 3, orig: 'two', text: 'TWO' });

@@ -223,7 +223,7 @@ class Provider {
     const first = renderDoc(wv, document, roots);
     const renderMs = Date.now() - t0;
     const key = document.uri.toString();
-    wv.html = shell(this.ctx, wv, first, { key, kind: 'md', editable: true });
+    wv.html = shell(this.ctx, wv, first, { editButton: true, key, kind: 'md', editable: true });
     const tHtml = Date.now();
 
     let timer;
@@ -243,6 +243,8 @@ class Provider {
           (opened ? `text doc opened ${t0 - opened} ms before viewer start; ` : '') +
           `render ${renderMs} ms, html set ${r(tHtml)}, webview created ${r(Math.round(m.t.origin))}, ` +
           `DOM ready ${r(m.t.dom)}, page loaded ${r(m.t.load)}, first paint ${r(m.t.paint)} (all from viewer start)`);
+      } else if (m.type === 'edit') {
+        bg(vscode.commands.executeCommand('vscode.openWith', document.uri, 'default'), 'openWith');
       } else if (m.type === 'editStart' && m.key === key) {
         bg(sendBlockSource(m, document.uri, (x) => wv.postMessage(x)), 'editStart');
       } else if (m.type === 'editBlock' && m.key === key) {

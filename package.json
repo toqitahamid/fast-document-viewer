@@ -1,6 +1,6 @@
 {
   "name": "fast-document-viewer",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "%extension.description%",
   "main": "./extension.js",
   "icon": "media/icon.png",
@@ -50,6 +50,22 @@
     "onStartupFinished"
   ],
   "contributes": {
+    "languages": [
+      {
+        "id": "pdf",
+        "extensions": [
+          ".pdf"
+        ],
+        "aliases": [
+          "PDF"
+        ]
+      }
+    ],
+    "configurationDefaults": {
+      "[pdf]": {
+        "editor.unusualLineTerminators": "off"
+      }
+    },
     "customEditors": [
       {
         "viewType": "fastDocViewer.viewer",
@@ -206,7 +222,7 @@
       "editor/title": [
         {
           "command": "fastDocViewer.openAsText",
-          "when": "activeWebviewPanelId == 'fastDocViewer.html' || (activeWebviewPanelId == 'fastDocViewer.follow' && fastDocViewer.panelKind != 'md')",
+          "when": "activeWebviewPanelId == 'fastDocViewer.follow' || activeWebviewPanelId == 'fastDocViewer.html'",
           "group": "navigation"
         },
         {

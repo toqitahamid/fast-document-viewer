@@ -39,6 +39,7 @@ A new webview tab costs about 1 s in VS Code and Cursor, and many viewers run on
 
 2. Open the Command Palette and run **Fast Document Viewer: Turn On All Viewers**. No settings file to edit. A short walkthrough opens under **Get Started** too.
 3. Open a `.md`, `.pdf`, `.html` or `.tex` file. It shows in the viewer in place of the text tab. Use **Edit as text** to see the source.
+   If a PDF ever stays open as raw `%PDF-...` text, click the preview button (**Show Document View**) in the editor title bar to show it in the viewer. The **Fast Document Viewer** output channel logs why a PDF was not taken over.
 
 Requires VS Code 1.85 or newer, or a recent Cursor.
 

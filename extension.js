@@ -25,6 +25,16 @@ function log(msg) {
   if (!channel) channel = vscode.window.createOutputChannel('Fast Document Viewer');
   channel.appendLine(`[${new Date().toISOString().slice(11, 23)}] ${msg}`);
 }
+// Name, once per file and reason, why a PDF opened as text was not taken over (tab and editor events fire often).
+let pdfOffLogged = '';
+function logPdfOff(uri) {
+  const c = vscode.workspace.getConfiguration('fastDocViewer');
+  const reason = U.pdfOffReason({ pdfEnabled: !!c.get('pdf.enabled'), replaceTextTab: !!c.get('followPanel.replaceTextTab') });
+  const k = uri.toString() + '|' + reason;
+  if (!reason || pdfOffLogged === k) return;
+  pdfOffLogged = k;
+  log(`pdf ${uri.path.split('/').pop()}: not taken over, the PDF viewer is off (${reason})`);
+}
 // Fire-and-forget a promise-like without an unhandled rejection.
 const bg = (p, what) => { try { Promise.resolve(p).catch((e) => log(`${what}: ${e && e.message}`)); } catch (e) { log(`${what}: ${e && e.message}`); } };
 
@@ -203,7 +213,7 @@ class FollowPanel {
     this.userClosed = false;
     this.asText = asText || new Set(); // documents the user chose to read as text (shared by all panels)
     this.htmlPanel = new HtmlPanel(ctx);
-    this.pdfBusy = new Set(); // PDF keys being loaded (re-entry guard)
+    this.pdfBusy = new Map(); // PDF key -> { at } of the load running now (re-entry guard; expires after U.PDF_BUSY_MS)
     this.pdfRetry = new Map(); // PDF key -> column of a forced reload that arrived while busy
     this.lastPdf = { key: '', at: 0 }; // duplicate guard for tab events
     this.seq = 0; // bumps on every show; results of older shows are dropped
@@ -611,14 +621,34 @@ class FollowPanel {
     return !!c.get('pdf.enabled') && !!c.get('followPanel.replaceTextTab');
   }
 
-  // Show a PDF in the follow panel, then close its placeholder tab.
-  async showPdf(uri, column, force) {
+  // Show a PDF in the follow panel, then close its placeholder tab. `isRetry` marks the one automatic retry.
+  async showPdf(uri, column, force, isRetry) {
     const key = uri.toString();
-    const now = Date.now();
-    if (this.pdfBusy.has(key)) { if (force) this.pdfRetry.set(key, column); return; } // a forced reload runs once the current one ends
-    if (!force && this.lastPdf.key === key && now - this.lastPdf.at < 1500) return;
-    this.pdfBusy.add(key);
     const name = uri.path.split('/').pop();
+    const now = Date.now();
+    const busy = this.pdfBusy.get(key);
+    if (busy && !U.busyExpired(busy.at, now)) { // a forced reload runs once the current one ends
+      if (force) this.pdfRetry.set(key, column);
+      log(`pdf ${name}: already loading, ${force ? 'reload queued' : 'ignored'}`);
+      return;
+    }
+    if (busy) log(`pdf ${name}: previous load stuck for ${Math.round((now - busy.at) / 1000)} s, starting again`);
+    // Duplicate tab events right after a load: skip the re-read, but only while the panel still shows this PDF.
+    const shownNow = this.panel && this.current && this.current.kind === 'pdf' && this.current.uri.toString() === key;
+    if (!force && shownNow && this.lastPdf.key === key && now - this.lastPdf.at < 1500) {
+      const t = this.activePdfTab();
+      if (t && t.uri.toString() === key) { // the text tab came back (e.g. a double-click): close it again, no re-read
+        log(`pdf ${name}: duplicate event, closing reopened text tab`);
+        this.panel.reveal(column || this.panel.viewColumn, false);
+        this.closeTextTabs(uri);
+      } else log(`pdf ${name}: shown ${now - this.lastPdf.at} ms ago, duplicate event skipped`);
+      return;
+    }
+    const token = { at: now };
+    this.pdfBusy.set(key, token);
+    let before; // what the panel showed when this load started
+    let ok = false;
+    let retry = false;
     try {
       if (!this.panel) {
         if (this.userClosed || !vscode.workspace.getConfiguration('fastDocViewer').get('followPanel.autoOpen')) {
@@ -628,15 +658,16 @@ class FollowPanel {
         log(`pdf ${name}: opening panel in place`);
         this.open(undefined, false, column);
       }
+      before = this.current;
       const seq = this.begin();
       const t0 = Date.now();
       let size;
       try { size = (await vscode.workspace.fs.stat(uri)).size; } catch (e) { size = undefined; }
-      if (this.stale(seq)) return;
+      if (this.stale(seq)) { retry = this.pdfDropped(name, key, token, before, isRetry, 'stat'); return; }
       if (size !== undefined && U.tooBigToPost(size)) { this.pdfTooBig(uri, name, size); return; }
       const data = await vscode.workspace.fs.readFile(uri);
       const readMs = Date.now() - t0;
-      if (this.stale(seq)) return; // panel closed or another file shown while reading
+      if (this.stale(seq)) { retry = this.pdfDropped(name, key, token, before, isRetry, 'read'); return; } // panel closed or another file shown while reading
       if (U.tooBigToPost(data.byteLength)) { this.pdfTooBig(uri, name, data.byteLength); return; }
       log(`pdf ${name}: ${Math.round(data.byteLength / 1024)} KB, read ${readMs} ms`);
       this.banner('');
@@ -651,16 +682,57 @@ class FollowPanel {
       const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
       this.post({ type: 'pdf', key, name, data: buf, sent: Date.now() });
       this.closeTextTabs(uri);
+      ok = true;
     } catch (e) {
       log(`pdf ${name}: failed: ${e && e.message}`);
     } finally {
-      this.pdfBusy.delete(key);
-      if (this.pdfRetry.has(key)) {
+      // A load that hung past U.PDF_BUSY_MS was replaced by a newer one: leave that one's guard and queue alone.
+      if (this.pdfBusy.get(key) === token) {
+        this.pdfBusy.delete(key);
+        const queued = this.pdfRetry.has(key);
         const col = this.pdfRetry.get(key);
         this.pdfRetry.delete(key);
-        if (this.panel && this.current && this.current.kind === 'pdf' && this.current.uri.toString() === key) bg(this.showPdf(uri, col, true), 'pdf retry');
+        const showing = this.panel && this.current && this.current.kind === 'pdf' && this.current.uri.toString() === key;
+        // At most one follow-up: the queued forced reload, else the one automatic retry.
+        if (queued && (showing || (!ok && this.pdfStillWanted(key, before)))) bg(this.showPdf(uri, col, true), 'pdf retry');
+        else if (retry) bg(this.showPdf(uri, column, true, true), 'pdf retry');
       }
     }
+  }
+
+  // A PDF load was dropped as stale (panel closed, or a newer show started). Log it; return whether to retry once.
+  pdfDropped(name, key, token, before, isRetry, step) {
+    const shown = !!(this.current && this.current.kind === 'pdf' && this.current.uri.toString() === key);
+    const retry = U.shouldRetryPdf({
+      isRetry: !!isRetry, pdfMode: this.pdfMode(), stillWanted: this.pdfStillWanted(key, before),
+      alreadyShownOrLoading: shown || this.pdfBusy.get(key) !== token,
+    });
+    log(`pdf ${name}: dropped after ${step} (${this.panel ? 'a newer show started' : 'panel closed'})${retry ? ', retrying once' : ''}`);
+    return retry;
+  }
+
+  // The real-scheme PDF text tab active in the active editor group, as { uri, column }.
+  activePdfTab() {
+    const g = vscode.window.tabGroups.activeTabGroup;
+    const tab = g && g.activeTab;
+    if (tab && tab.input instanceof vscode.TabInputText && U.isRealScheme(tab.input.uri.scheme) && isPdf(tab.input.uri)) return { uri: tab.input.uri, column: g.viewColumn };
+    return undefined;
+  }
+
+  // Is the user still waiting for this PDF? Its text tab is active, or the panel (opened for it, nothing else
+  // shown since `before`) is active while the text tab is still open. Another file's tab means they moved on.
+  pdfStillWanted(key, before) {
+    const t = this.activePdfTab();
+    if (t) return t.uri.toString() === key;
+    if (!this.panel || !this.panel.active || this.current !== before) return false;
+    return vscode.window.tabGroups.all.some((g) => g.tabs.some((tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === key));
+  }
+
+  // A PDF opened as text (tab or editor event): show it in the viewer, or log once why not.
+  takeOverPdf(uri, column) {
+    if (!this.pdfMode()) { logPdfOff(uri); return; }
+    pdfOffLogged = '';
+    bg(this.showPdf(uri, column), 'pdf');
   }
 
   htmlMode() {
@@ -681,18 +753,17 @@ class FollowPanel {
     }
   }
 
-  // A binary .pdf does not raise onDidChangeActiveTextEditor; watch the active tab instead.
+  // A binary .pdf may not raise onDidChangeActiveTextEditor; watch the active tab too.
   checkTabs() {
-    if (!this.pdfMode()) return;
-    const g = vscode.window.tabGroups.activeTabGroup;
-    const tab = g && g.activeTab;
-    if (tab && tab.input instanceof vscode.TabInputText && U.isRealScheme(tab.input.uri.scheme) && isPdf(tab.input.uri)) {
-      bg(this.showPdf(tab.input.uri, g.viewColumn), 'pdf');
-    }
+    const t = this.activePdfTab();
+    if (t) this.takeOverPdf(t.uri, t.column);
   }
 
   onEditorChange(editor) {
     if (!editor || !U.isRealScheme(editor.document.uri.scheme)) return; // git, diff, scm and other virtual editors are left alone
+    // A PDF opened as text: a second trigger beside checkTabs, in case a tab event was missed.
+    // pdfBusy and the 1.5 s duplicate guard in showPdf keep the two from loading it twice.
+    if (isPdf(editor.document.uri)) { this.takeOverPdf(editor.document.uri, editor.viewColumn); return; }
     const html = isHtml(editor.document.uri);
     const tex = isTex(editor.document.uri);
     if (html ? !this.htmlMode() : tex ? !this.texMode() : !isMd(editor.document.uri)) return;
@@ -994,9 +1065,28 @@ function activate(ctx) {
       follow.asText.add(uri.toString());
       bg(vscode.window.showTextDocument(uri, { viewColumn: col, preview: false }), 'showTextDocument');
     }),
-    // From a .md/.tex/.html text tab (title-bar preview button): back to the rendered view.
+    // From a .md/.tex/.html/.pdf text tab (title-bar preview button): back to the rendered view.
     vscode.commands.registerCommand('fastDocViewer.showPaper', (uri) => {
       const ed = vscode.window.activeTextEditor;
+      // A PDF shown as raw text: the way out when automatic takeover did not happen. A binary
+      // file may have no activeTextEditor, so fall back to the active tab.
+      let target = uri instanceof vscode.Uri ? uri : undefined;
+      let col;
+      if (!target && ed) target = ed.document.uri;
+      if (target && ed && ed.document.uri.toString() === target.toString()) col = ed.viewColumn;
+      const g = vscode.window.tabGroups.activeTabGroup;
+      const tab = g && g.activeTab;
+      if (!target && tab && tab.input instanceof vscode.TabInputText) target = tab.input.uri;
+      if (target && !col && tab && tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === target.toString()) col = g.viewColumn;
+      if (target && isPdf(target) && U.isRealScheme(target.scheme)) {
+        const name = target.path.split('/').pop();
+        log(`pdf ${name}: Show Document View pressed`);
+        follow.asText.delete(target.toString());
+        const F = follow.at(col);
+        F.userClosed = false;
+        bg(F.showPdf(target, col, true), 'pdf');
+        return;
+      }
       const doc = ed && (!uri || ed.document.uri.toString() === uri.toString()) ? ed.document : undefined;
       if (!doc) return;
       follow.asText.delete(doc.uri.toString());

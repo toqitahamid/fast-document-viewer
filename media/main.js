@@ -219,8 +219,15 @@
     return k < 0 ? 0 : k;
   }
 
+  // Should a click on rendered Markdown open the block editor? Only a plain, still, single left click on a
+  // block, outside links and controls; a drag or a double click selects text instead.
+  function shouldEditClick(c) {
+    return !!c && !!c.editable && c.mode === 'md' && !c.editing && c.button === 0 && c.detail === 1 &&
+      !c.mods && !(c.moved > 4) && !c.inControl && !!c.hasBlock;
+  }
+
   if (typeof module === 'object' && module && module.exports) {
-    module.exports = { toBytes, isHostMessage, pagesToEvict, createLru, figKey, figVersioned, resolveAnchor, safeDecode, isAllowedPdfUrl, linkBox, resolvePdfDest, namedActionPage,
+    module.exports = { shouldEditClick, toBytes, isHostMessage, pagesToEvict, createLru, figKey, figVersioned, resolveAnchor, safeDecode, isAllowedPdfUrl, linkBox, resolvePdfDest, namedActionPage,
       searchIndex, searchQuery, findAll, hitRanges, splitHits, stepHit, firstHitFrom, MAX_PDF_BYTES, PAGE_WINDOW, FIG_CACHE_MAX, MAX_HITS };
   }
   if (typeof acquireVsCodeApi !== 'function') return;
@@ -241,6 +248,8 @@
   const scrolls = new Map();
   let currentKey = document.body.dataset.key || '';
   let mode = 'md';
+  let kind = document.body.dataset.kind || ''; // 'md' | 'tex' | '' of the rendered page
+  let editable = document.body.dataset.editable === '1'; // Markdown: click a block to edit it
   const pdfEl = document.getElementById('pdf');
   const bar = document.getElementById('pdfbar');
   const pageLabel = document.getElementById('pdf-page');
@@ -260,6 +269,10 @@
   label('pdf-fit', 'Fit page width');
   label('pdf-100', 'Actual size, 100 percent');
   label('pdf', 'PDF pages', 'document');
+  // "Edit as text" is for LaTeX (and an empty panel); Markdown is edited in place, and a PDF has no text.
+  function syncBtn() { if (btn) btn.style.display = mode === 'pdf' || kind === 'md' ? 'none' : ''; }
+  syncBtn();
+  content.classList.toggle('fdv-editable', editable);
   const html = document.getElementById('htmlframe');
   if (html) html.remove(); // the HTML-in-frame view was removed; nothing sends it any more
 
@@ -297,7 +310,7 @@
     pdfEl.hidden = !isPdf;
     bar.hidden = !isPdf;
     if (!isPdf) closeFind();
-    if (btn) btn.style.display = isPdf ? 'none' : '';
+    syncBtn();
   }
 
   function savePdfState() {
@@ -929,8 +942,20 @@
     if (!isHostMessage(e, window)) return;
     const m = e.data;
     if (m.type === 'banner') { setBanner(typeof m.text === 'string' ? m.text : '', m.level); return; }
-    if (m.type === 'pdf') { showPdf(m); return; }
+    if (m.type === 'editSource') { onEditSource(m); return; }
+    if (m.type === 'pdf') { pendingRender = null; commitEdit(); showPdf(m); return; }
     if (m.type !== 'render' || typeof m.html !== 'string') return;
+    if (editor) {
+      // Never replace the page under an open editor: keep the newest render of this file for the commit.
+      if ((m.key || currentKey) === editor.key) { pendingRender = m; return; }
+      pendingRender = null;
+      commitEdit(); // another file is shown: save this block first
+    }
+    pendingRender = null;
+    applyRender(m);
+  });
+
+  function applyRender(m) {
     seq++;
     if (mode === 'pdf') { savePdfState(); closePdf(); setMode('md'); }
     const key = m.key || currentKey;
@@ -942,8 +967,13 @@
     currentKey = key;
     window.scrollTo(0, y);
     processPdfFigs();
+    if (!sameDoc) { clearTimeout(clickTimer); asked = null; }
+    kind = m.kind || 'md';
+    editable = !!m.editable && kind === 'md';
+    content.classList.toggle('fdv-editable', editable);
+    syncBtn();
     if (m.sent) requestAnimationFrame(() => vscode.postMessage({ type: 'rendered', sent: m.sent, at: Date.now() }));
-  });
+  }
 
   // ---- Selection and copy (md, LaTeX preview, PDF text layers) ----
   const selText = () => { const s = window.getSelection(); return s ? s.toString() : ''; };
@@ -1009,4 +1039,97 @@
       vscode.postMessage({ type: 'link', href });
     }
   });
+
+  // ---- Inline Markdown block editor ----
+  // Click a block: the extension sends its source lines, which replace the block in a textarea.
+  // Esc, clicking away, leaving the panel or Cmd/Ctrl+S commits; the extension applies the edit and saves.
+  // The text only ever goes through textarea.value and postMessage, never innerHTML.
+  let editor = null; // { key, start, end, orig, block, host, ta } while a block is open
+  let pendingRender = null; // newest render of the edited file that arrived meanwhile
+  let asked = null; // { req, key, block } waiting for its source
+  let editReq = 0;
+  let clickTimer = 0;
+  let downAt = null;
+  const CONTROLS = 'a[href], button, input, textarea, select, summary, label, iframe, video, audio, .fdv-block-edit';
+
+  content.addEventListener('mousedown', (e) => { downAt = { x: e.clientX, y: e.clientY }; });
+  content.addEventListener('click', (e) => {
+    clearTimeout(clickTimer);
+    const el = e.target && e.target.closest ? e.target : null;
+    const block = el && el.closest('[data-line-start]');
+    const ok = shouldEditClick({
+      editable, mode, editing: !!editor, button: e.button, detail: e.detail,
+      mods: e.metaKey || e.ctrlKey || e.shiftKey || e.altKey,
+      moved: downAt ? Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) : 0,
+      inControl: !!(el && el.closest(CONTROLS)), hasBlock: !!block && content.contains(block),
+    });
+    downAt = null; // a drag that starts outside the page is caught by the selection check below
+    if (!ok) return;
+    const key = currentKey;
+    // Wait a moment: a second click (double-click to select a word) or a selection cancels it.
+    clickTimer = setTimeout(() => {
+      const sel = window.getSelection();
+      if ((sel && !sel.isCollapsed) || editor || key !== currentKey || !block.isConnected || !editable) return;
+      const start = Number(block.dataset.lineStart);
+      const end = Number(block.dataset.lineEnd);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return;
+      asked = { req: ++editReq, key, block };
+      vscode.postMessage({ type: 'editStart', req: asked.req, key, start, end });
+    }, 220);
+  });
+
+  function onEditSource(m) {
+    const a = asked;
+    asked = null;
+    if (!a || m.req !== a.req || m.key !== currentKey || editor || mode !== 'md' || !a.block.isConnected) return;
+    if (m.error || typeof m.text !== 'string' || !Number.isInteger(m.start) || !Number.isInteger(m.end)) return;
+    const block = a.block;
+    const host = document.createElement(block.tagName === 'LI' ? 'li' : 'div');
+    host.className = 'fdv-block-edit';
+    const ta = document.createElement('textarea');
+    ta.value = m.text;
+    ta.spellcheck = false;
+    ta.setAttribute('aria-label', 'Markdown source of this block. Escape or click outside to save.');
+    host.appendChild(ta);
+    block.before(host);
+    block.style.display = 'none';
+    editor = { key: m.key, start: m.start, end: m.end, orig: m.text, block, host, ta };
+    const grow = () => { ta.style.height = 'auto'; ta.style.height = (ta.scrollHeight + 2) + 'px'; };
+    ta.addEventListener('input', grow);
+    ta.addEventListener('keydown', (e) => {
+      const save = (e.metaKey || e.ctrlKey) && !e.altKey && (e.key || '').toLowerCase() === 's';
+      if (e.key === 'Escape' || save) {
+        // stopPropagation: VS Code's own key handler must not also run (find bar, Save on the panel).
+        e.preventDefault();
+        e.stopPropagation();
+        commitEdit();
+      }
+    });
+    ta.addEventListener('blur', () => commitEdit());
+    grow();
+    ta.focus({ preventScroll: true });
+  }
+
+  function commitEdit() {
+    if (!editor) return;
+    const ed = editor;
+    editor = null;
+    const text = ed.ta.value;
+    // Trailing newlines are dropped on write (the blank line after a block is not part of it).
+    const changed = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '') !== ed.orig;
+    const restore = () => { if (ed.host.isConnected) ed.host.remove(); ed.block.style.display = ''; };
+    if (changed) {
+      vscode.postMessage({ type: 'editBlock', key: ed.key, start: ed.start, end: ed.end, orig: ed.orig, text });
+      // Keep the edited text on screen until the new render replaces the page (or the edit fails).
+      ed.ta.readOnly = true;
+      ed.host.classList.add('fdv-saving');
+      setTimeout(restore, 3000);
+    } else {
+      restore();
+    }
+    if (pendingRender) { const r = pendingRender; pendingRender = null; applyRender(r); }
+  }
+
+  document.addEventListener('visibilitychange', () => { if (document.hidden) commitEdit(); });
+  window.addEventListener('pagehide', () => commitEdit());
 })();

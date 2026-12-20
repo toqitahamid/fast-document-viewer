@@ -89,3 +89,52 @@ test('raw HTML <img> relative src is resolved; absolute kept; attrs escaped', ()
   assert.ok(!evil.includes('onerror="alert'), evil);
   assert.ok(render('<p>no image here</p>').includes('<p>no image here</p>'));
 });
+
+// ---- Source lines for the inline block editor (createRenderer({ sourceLines: true })) ----
+const lined = createRenderer({ sourceLines: true });
+const at = (h, tag) => [...h.matchAll(new RegExp(`<${tag}\\b[^>]*data-line-start="(\\d+)" data-line-end="(\\d+)"`, 'g'))].map((m) => [+m[1], +m[2]]);
+
+test('sourceLines: top-level blocks carry their 0-based [start, end) source lines', () => {
+  const h = lined('# A\n\npara one\nline two\n\n> q\n> more\n\n---\n');
+  assert.ok(h.includes('<h1 id="h-a" data-line-start="0" data-line-end="1">'));
+  assert.deepEqual(at(h, 'p'), [[2, 4]], 'the paragraph inside the blockquote has no lines of its own');
+  assert.deepEqual(at(h, 'blockquote'), [[5, 7]]);
+  assert.deepEqual(at(h, 'hr'), [[8, 9]]);
+});
+
+test('sourceLines: lists and every list item, without the trailing blank line', () => {
+  const h = lined('- a\n- [ ] b\n  - nested\n\n> q\n\n1. one\n\n2. two\n\nend\n');
+  assert.deepEqual(at(h, 'ul'), [[0, 3]]);
+  assert.deepEqual(at(h, 'li'), [[0, 1], [1, 3], [2, 3], [6, 7], [8, 9]]);
+  assert.deepEqual(at(h, 'ol'), [[6, 9]]);
+  assert.deepEqual(at(h, 'blockquote'), [[4, 5]]);
+});
+
+test('sourceLines: fences, math, code, tables carry lines on their outer tag', () => {
+  const h = lined('```python\nx = 1\n```\n\n```\nplain\n```\n\n```math\nz\n```\n\n$$\na\n$$\n\n$$b$$\n\n    code\n\n| a | b |\n|---|---|\n| 1 | 2 |\n');
+  assert.match(h, /<pre data-line-start="0" data-line-end="3" class="hljs">/);
+  assert.match(h, /<pre data-line-start="4" data-line-end="7"><code>plain/);
+  assert.match(h, /<pre data-line-start="8" data-line-end="11"><code class="language-math">/);
+  assert.match(h, /<p data-line-start="12" data-line-end="15" class="katex-block">/);
+  assert.match(h, /<p data-line-start="16" data-line-end="17" class="katex-block">/);
+  assert.match(h, /<pre data-line-start="18" data-line-end="19"><code>code/);
+  assert.match(h, /<table data-line-start="20" data-line-end="23">/);
+  assert.ok(!/<code[^>]*data-line/.test(h), 'no duplicate attributes on <code>');
+});
+
+test('sourceLines: raw HTML blocks are left alone (not editable)', () => {
+  const h = lined('<div class="k">y</div>\n\npara\n');
+  assert.ok(h.includes('<div class="k">y</div>'));
+  assert.deepEqual(at(h, 'p'), [[2, 3]]);
+});
+
+test('sourceLines: line numbers are those of the original file (front matter, CRLF)', () => {
+  assert.deepEqual(at(lined('---\ntitle: x\n---\n\n# H\n'), 'h1'), [[4, 5]]);
+  const crlf = lined('a\r\n\r\n# H\r\n\r\nb\r\n');
+  assert.deepEqual(at(crlf, 'p'), [[0, 1], [4, 5]]);
+  assert.deepEqual(at(crlf, 'h1'), [[2, 3]]);
+});
+
+test('sourceLines is off by default', () => {
+  assert.ok(!render('# A\n\n- x\n\n```js\n1\n```\n').includes('data-line'));
+});

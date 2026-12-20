@@ -1,6 +1,6 @@
 {
   "name": "fast-document-viewer",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "description": "%extension.description%",
   "main": "./extension.js",
   "icon": "media/icon.png",
@@ -206,7 +206,7 @@
       "editor/title": [
         {
           "command": "fastDocViewer.openAsText",
-          "when": "activeWebviewPanelId == 'fastDocViewer.follow' || activeWebviewPanelId == 'fastDocViewer.html'",
+          "when": "activeWebviewPanelId == 'fastDocViewer.html' || (activeWebviewPanelId == 'fastDocViewer.follow' && fastDocViewer.panelKind != 'md')",
           "group": "navigation"
         },
         {
@@ -278,7 +278,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "node --check extension.js && node --check src/render.js && node --check src/tex.js && node --check src/texroot.js && node --check src/texcompile.js && node --check media/main.js",
+    "check": "node --check extension.js && node --check src/render.js && node --check src/tex.js && node --check src/texroot.js && node --check src/texcompile.js && node --check src/blockedit.js && node --check media/main.js",
     "package": "vsce package"
   },
   "homepage": "https://github.com/toqitahamid/fast-document-viewer#readme",

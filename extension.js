@@ -6,6 +6,7 @@ const { findRoots } = require('./src/texroot');
 const tc = require('./src/texcompile');
 const U = require('./src/util');
 const S = require('./src/strings');
+const BE = require('./src/blockedit');
 
 const VIEW_TYPE = 'fastDocViewer.viewer';
 const FOLLOW_TYPE = 'fastDocViewer.follow';
@@ -61,9 +62,11 @@ function rootsFor(ctx, docUri) {
 }
 
 // Render a document to HTML; image paths resolve against the document's folder.
+// Markdown carries source line numbers for the inline block editor.
 function renderDoc(wv, document, allowed) {
   const docDir = dirOf(document.uri);
   const render = createRenderer({
+    sourceLines: true,
     resolveImage: (src) => {
       try {
         const clean = decodeURIComponent(src.split(/[?#]/)[0]);
@@ -91,7 +94,7 @@ function shell(ctx, wv, bodyHtml, opts) {
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <style>${noStyleEnd(kcss)}</style><style>${noStyleEnd(a.paperCss)}</style>
 <style>${noStyleEnd(custom)}</style></head>
-<body data-theme="${esc(vscode.workspace.getConfiguration('fastDocViewer').get('theme') === 'auto' ? 'auto' : 'paper')}" data-key="${esc(opts.key || '')}" data-pdfjs="${mediaUri('pdf.min.js')}" data-pdfworker="${mediaUri('pdf.worker.min.js')}">${button}<div id="pdfbar" hidden><button id="pdf-out" title="${S.zoomOut}">&minus;</button><button id="pdf-in" title="${S.zoomIn}">+</button><button id="pdf-fit" title="${S.fitWidth}">Fit</button><button id="pdf-100" title="${S.actualSize}">100%</button><span id="pdf-page"></span></div><div id="pdf" hidden></div><div id="content" role="document" aria-label="${esc(S.contentLabel)}">${bodyHtml}</div>
+<body data-theme="${esc(vscode.workspace.getConfiguration('fastDocViewer').get('theme') === 'auto' ? 'auto' : 'paper')}" data-key="${esc(opts.key || '')}" data-kind="${esc(opts.kind || '')}" data-editable="${opts.editable ? '1' : ''}" data-pdfjs="${mediaUri('pdf.min.js')}" data-pdfworker="${mediaUri('pdf.worker.min.js')}">${button}<div id="pdfbar" hidden><button id="pdf-out" title="${S.zoomOut}">&minus;</button><button id="pdf-in" title="${S.zoomIn}">+</button><button id="pdf-fit" title="${S.fitWidth}">Fit</button><button id="pdf-100" title="${S.actualSize}">100%</button><span id="pdf-page"></span></div><div id="pdf" hidden></div><div id="content" role="document" aria-label="${esc(S.contentLabel)}">${bodyHtml}</div>
 <script nonce="${n}">${U.stripScriptEnd(a.mainJs)}</script></body></html>`;
 }
 
@@ -107,6 +110,55 @@ function openLink(href, document, mdEditor) {
     const target = p.startsWith('/') ? document.uri.with({ path: decodeURIComponent(p) }) : vscode.Uri.joinPath(dirOf(document.uri), decodeURIComponent(p));
     bg(vscode.commands.executeCommand('vscode.openWith', target, isMd(target) ? mdEditor : 'default'), 'openWith');
   } catch (e) { log(`link ${href}: ${e && e.message}`); }
+}
+
+// ---- Inline Markdown block editor (media/main.js asks, src/blockedit.js plans) ----
+// The webview never names a file: callers map its `key` to a Uri they rendered themselves.
+const okEditText = (s) => typeof s === 'string' && s.length <= BE.MAX_EDIT_CHARS;
+const docEol = (doc) => (vscode.EndOfLine && doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n');
+
+function offerCopy(msg, text) {
+  bg(Promise.resolve(vscode.window.showWarningMessage(msg, S.copyMyText))
+    .then((pick) => (pick === S.copyMyText ? vscode.env.clipboard.writeText(text) : undefined)), 'block edit message');
+}
+
+// Reply with the source lines of the block the user clicked (read now, from the real document).
+async function sendBlockSource(m, uri, post) {
+  if (!Number.isInteger(m.req)) return;
+  const reply = (x) => post({ type: 'editSource', req: m.req, key: m.key, ...x });
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const lines = BE.splitLines(doc.getText());
+  if (!BE.validRange(m.start, m.end, lines.length)) { reply({ error: 'range' }); return; }
+  const end = BE.trimBlankTail(lines, m.start, m.end);
+  reply({ start: m.start, end, text: lines.slice(m.start, end).join('\n') });
+}
+
+// Write an edited block back, only if its lines still hold what the editor opened with. Then show the
+// result at once and save, unless the file already had other unsaved edits (those stay for the user to save).
+async function writeBlock(m, uri, rerender) {
+  if (!okEditText(m.orig) || !okEditText(m.text)) return;
+  const name = uri.path.split('/').pop();
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const plan = BE.planBlockEdit(BE.splitLines(doc.getText()), m.start, m.end, m.orig, m.text, docEol(doc));
+  if (plan.noop) return;
+  if (plan.error) {
+    log(`block edit ${name}: not applied (${plan.error}), lines ${m.start}-${m.end}`);
+    rerender(doc);
+    offerCopy(S.blockStale, m.text);
+    return;
+  }
+  const wasDirty = doc.isDirty;
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(uri, new vscode.Range(...plan.range), plan.insert);
+  if (!(await vscode.workspace.applyEdit(edit))) {
+    log(`block edit ${name}: the editor refused the edit`);
+    offerCopy(S.blockWriteFailed, m.text);
+    return;
+  }
+  rerender(doc);
+  if (wasDirty) { log(`block edit ${name}: applied; not saved (the file had other unsaved edits)`); return; }
+  const saved = await doc.save();
+  log(`block edit ${name}: lines ${m.start}-${m.end} ${saved ? 'saved' : 'applied, save failed'}`);
 }
 
 // One reused panel for HTML pages. The page's own HTML becomes the webview
@@ -170,14 +222,17 @@ class Provider {
 
     const first = renderDoc(wv, document, roots);
     const renderMs = Date.now() - t0;
-    wv.html = shell(this.ctx, wv, first, { editButton: true });
+    const key = document.uri.toString();
+    wv.html = shell(this.ctx, wv, first, { key, kind: 'md', editable: true });
     const tHtml = Date.now();
 
     let timer;
+    let editQ = Promise.resolve(); // block edits run one at a time
+    const rerender = () => { clearTimeout(timer); bg(wv.postMessage({ type: 'render', key, kind: 'md', editable: true, html: renderDoc(wv, document, roots) }), 'postMessage'); };
     const sub = vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.uri.toString() !== document.uri.toString()) return;
+      if (e.document.uri.toString() !== key) return;
       clearTimeout(timer);
-      timer = setTimeout(() => bg(wv.postMessage({ type: 'render', html: renderDoc(wv, document, roots) }), 'postMessage'), 150);
+      timer = setTimeout(rerender, 150);
     });
     panel.onDidDispose(() => { clearTimeout(timer); sub.dispose(); });
 
@@ -188,8 +243,10 @@ class Provider {
           (opened ? `text doc opened ${t0 - opened} ms before viewer start; ` : '') +
           `render ${renderMs} ms, html set ${r(tHtml)}, webview created ${r(Math.round(m.t.origin))}, ` +
           `DOM ready ${r(m.t.dom)}, page loaded ${r(m.t.load)}, first paint ${r(m.t.paint)} (all from viewer start)`);
-      } else if (m.type === 'edit') {
-        bg(vscode.commands.executeCommand('vscode.openWith', document.uri, 'default'), 'openWith');
+      } else if (m.type === 'editStart' && m.key === key) {
+        bg(sendBlockSource(m, document.uri, (x) => wv.postMessage(x)), 'editStart');
+      } else if (m.type === 'editBlock' && m.key === key) {
+        editQ = editQ.then(() => writeBlock(m, document.uri, rerender)).catch((e) => log('block edit: ' + (e && e.message)));
       } else if (m.type === 'copyText' && typeof m.text === 'string') {
         bg(vscode.env.clipboard.writeText(m.text), 'clipboard');
       } else if (m.type === 'link' && typeof m.href === 'string') {
@@ -225,6 +282,30 @@ class FollowPanel {
     this.compiler = new tc.Compiler();
     this.compileRoot = undefined; // root Uri of the compiled preview now shown
     this.status = undefined; // status bar item, created on first compile
+    this.mdUris = new Map(); // key -> Uri of each Markdown file this panel rendered (block edits name a key, never a path)
+    this.editQ = Promise.resolve(); // block edits run one at a time, so each save finishes before the next edit
+  }
+
+  // What the panel shows. Setting it also updates the `fastDocViewer.panelKind` context key (title-bar buttons).
+  get current() { return this._current; }
+  set current(v) { this._current = v; this.syncKind(); }
+  syncKind() {
+    if (!this.panel || !this.panel.active || !vscode.commands) return;
+    bg(vscode.commands.executeCommand('setContext', 'fastDocViewer.panelKind', this._current ? this._current.kind : ''), 'setContext');
+  }
+
+  // A Markdown file is shown: remember its Uri for block edits (a few dozen at most).
+  rememberMd(uri) {
+    if (!isMd(uri) || !U.isRealScheme(uri.scheme)) return;
+    const key = uri.toString();
+    this.mdUris.delete(key);
+    this.mdUris.set(key, uri);
+    if (this.mdUris.size > 50) this.mdUris.delete(this.mdUris.keys().next().value);
+  }
+
+  // After a block edit: show the new text now (the change event would wait for its debounce).
+  rerenderEdited(doc) {
+    if (this.panel && this.current && this.current.kind === 'md' && this.current.uri.toString() === doc.uri.toString()) this.show(doc);
   }
 
   // Start of every show: cancel the debounce timer and invalidate older async work.
@@ -432,8 +513,12 @@ class FollowPanel {
     const wv = panel.webview;
     const body = !document ? `<p>${S.emptyPanel}</p>` : tex ? `<p class="tex-note">${S.rendering}</p>` : renderDoc(wv, document, roots);
     if (document) panel.title = 'Paper: ' + document.uri.path.split('/').pop();
-    wv.html = shell(this.ctx, wv, body, { editButton: replace, key: document ? document.uri.toString() : '' });
+    if (document && !tex) this.rememberMd(document.uri);
+    const kind = !document ? '' : tex ? 'tex' : 'md';
+    wv.html = shell(this.ctx, wv, body, { editButton: replace, key: document ? document.uri.toString() : '', kind, editable: kind === 'md' });
     if (tex) bg(this.showTex(document), 'tex');
+    panel.onDidChangeViewState((e) => { if (e.webviewPanel.active) this.syncKind(); });
+    this.syncKind();
 
     wv.onDidReceiveMessage((m) => {
       if (m.type === 'timing' && m.t) {
@@ -450,6 +535,11 @@ class FollowPanel {
         const uri = this.current.uri;
         this.asText.add(uri.toString());
         bg(vscode.window.showTextDocument(uri, { viewColumn: this.panel && this.panel.viewColumn, preview: false }), 'showTextDocument');
+      } else if ((m.type === 'editStart' || m.type === 'editBlock') && typeof m.key === 'string') {
+        const uri = this.mdUris.get(m.key);
+        if (!uri) { log('block edit: ignored, not a Markdown file shown in this panel'); return; }
+        if (m.type === 'editStart') bg(sendBlockSource(m, uri, (x) => this.post(x)), 'editStart');
+        else this.editQ = this.editQ.then(() => writeBlock(m, uri, (doc) => this.rerenderEdited(doc))).catch((e) => log('block edit: ' + (e && e.message)));
       } else if (m.type === 'copyText' && typeof m.text === 'string') {
         bg(vscode.env.clipboard.writeText(m.text), 'clipboard');
       } else if (m.type === 'pdfLink') {
@@ -469,6 +559,7 @@ class FollowPanel {
       this.doc = undefined;
       this.current = undefined;
       this.compileRoot = undefined;
+      this.mdUris.clear();
       // In replace mode, closing the panel is like closing a file; keep auto-open on.
       this.userClosed = !this.replaceMode();
     });
@@ -500,7 +591,8 @@ class FollowPanel {
     const t = Date.now();
     const html = renderDoc(wv, document, this.allowed);
     this.lastRenderMs = Date.now() - t;
-    this.post({ type: 'render', key: document.uri.toString(), html, sent: Date.now() });
+    this.rememberMd(document.uri);
+    this.post({ type: 'render', key: document.uri.toString(), kind: 'md', editable: true, html, sent: Date.now() });
   }
 
   showDoc(document) {
@@ -612,7 +704,7 @@ class FollowPanel {
     if (!result) result = { html: '<pre>' + esc(S.renderError('')) + '</pre>', stats: { inputs: 0 } };
     if (this.stale(seq) || !this.current || this.current.kind !== 'tex' || this.current.uri.toString() !== key) return; // stale
     this.lastRenderMs = Date.now() - t0;
-    this.post({ type: 'render', key, html: result.html, sent: Date.now() });
+    this.post({ type: 'render', key, kind: 'tex', html: result.html, sent: Date.now() });
     log(`tex ${name}: ${Math.round(text.length / 1024)} KB, ${result.stats.inputs || 0} inputs, render ${this.lastRenderMs} ms`);
   }
 
@@ -835,6 +927,8 @@ class FollowPanel {
     const h = this.htmlPanel;
     const seq0 = t.kind === 'html' ? h.seq : this.seq;
     const text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+    // Markdown re-renders from the open document's change events; a file that matches it (our own save, say) needs nothing.
+    if (t.kind === 'md' && BE.diskMatchesOpen(open, text)) return 'done';
     if (t.kind === 'html') {
       if (!h.panel || h.seq !== seq0 || !h.uri || h.uri.toString() !== key) return 'done'; // another file was shown meanwhile
       h.show(uri, text, undefined, true);
@@ -1108,4 +1202,4 @@ function deactivate() {
   if (manager) { manager.dispose(); manager = undefined; }
   if (typeof tc.killAll === 'function') tc.killAll();
 }
-module.exports = { activate, deactivate, Manager };
+module.exports = { activate, deactivate, Manager, Provider };
